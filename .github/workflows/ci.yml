@@ -1,0 +1,111 @@
+name: ClaimIQ CI
+
+on:
+  pull_request:
+    branches:
+      - main
+
+  push:
+    branches:
+      - main
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-quality:
+    name: Quality - ${{ matrix.service }}
+
+    runs-on: ubuntu-24.04
+
+    timeout-minutes: 12
+
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+
+      matrix:
+        service:
+          - identity-service
+          - claims-service
+          - document-service
+          - policy-service
+          - adjudication-service
+          - integration-service
+
+    defaults:
+      run:
+        working-directory: services/${{ matrix.service }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.7.2"
+          enable-cache: true
+          cache-dependency-glob: |
+            services/${{ matrix.service }}/uv.lock
+          cache-suffix: ${{ matrix.service }}
+
+      - name: Install Python
+        run: uv python install 3.12.10
+
+      - name: Verify lockfile
+        run: uv lock --check
+
+      - name: Install locked dependencies
+        run: uv sync --locked --python 3.12.10
+
+      - name: Verify Python version
+        run: uv run --locked python --version
+
+      - name: Verify dependency compatibility
+        run: uv pip check
+
+      - name: Run Ruff lint checks
+        run: uv run --locked ruff check .
+
+      - name: Verify formatting
+        run: uv run --locked ruff format --check .
+
+      - name: Run static type checking
+        run: uv run --locked mypy src
+
+      - name: Run automated tests
+        run: uv run --locked pytest -v --tb=short
+
+  ci-success:
+    name: CI Success
+
+    runs-on: ubuntu-24.04
+
+    needs:
+      - backend-quality
+
+    if: always()
+
+    timeout-minutes: 3
+
+    steps:
+      - name: Verify all backend checks
+        env:
+          BACKEND_RESULT: ${{ needs.backend-quality.result }}
+
+        run: |
+          if [ "$BACKEND_RESULT" != "success" ]; then
+            echo "One or more backend checks failed."
+            exit 1
+          fi
+
+          echo "All ClaimIQ backend checks passed."
