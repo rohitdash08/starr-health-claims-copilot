@@ -65,6 +65,49 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  redis:
+    image: redis:8.6.10-alpine
+
+    restart: unless-stopped
+
+    user: redis
+
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        {
+          cat /usr/local/etc/redis/redis.conf
+          printf '\nrequirepass %s\n' "$${REDIS_PASSWORD}"
+        } | redis-server -
+
+    volumes:
+      - ./infra/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+
+    networks:
+      - backend
+
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - REDISCLI_AUTH="$${REDIS_PASSWORD}" redis-cli ping | grep -qx PONG
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+    mem_limit: 192m
+    cpus: 0.50
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3" 
+
 volumes:
   postgres_data:
 
