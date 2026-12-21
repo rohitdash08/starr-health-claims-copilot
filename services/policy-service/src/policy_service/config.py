@@ -8,4 +8,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="POLICY_")
 
     service_name: Literal["policy-service"] = "policy-service"
+    host: str = Field(default="127.0.0.1", pattern=r"^\S+$")
+    environment: Literal["local", "test", "development", "staging", "production"] = (
+        "local"
+    )
     port: int = Field(default=8004, ge=1, le=65535)
