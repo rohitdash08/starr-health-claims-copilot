@@ -1,0 +1,97 @@
+
+# ==========================================
+# ClaimIQ - Challenge Dataset Protection
+# ==========================================
+
+/1797832538736-starr_claims_v1/
+/1797832538736-starr_claims_v1.zip
+
+# Private datasets
+/data/raw/
+/data/private/
+/evaluations/datasets/raw/
+/evaluations/datasets/gold/
+/evaluations/reports/generated/
+
+# Environment configuration
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.python-version.local
+
+# uv
+.uv-cache/
+
+# Testing and linting
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# Logs
+*.log
+logs/
+
+# Secrets and certificates
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+
+# Database and runtime files
+*.sqlite
+*.sqlite3
+*.db
+docker-volumes/
+
+# AI and document processing
+model-cache/
+model-weights/
+embedding-cache/
+ocr-output/
+extracted-documents/
+uploads/
+
+# Frontend
+node_modules/
+dist/
+.vite/
+
+# Build artifacts
+build/
+*.whl
+
+# Operating system
+Thumbs.db
+.DS_Store
+
+# Editor-specific local settings
+.idea/
+.vscode/settings.json
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+
+# Local coordination
+.coord/handoffs/*
+.coord/progress/*
+!.coord/handoffs/.gitkeep
+!.coord/progress/.gitkeep
+
+
+/.uv-cache/
