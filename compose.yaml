@@ -7,13 +7,39 @@ services:
     restart: unless-stopped
 
     environment:
+      # PostgreSQL administrator
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       POSTGRES_DB: ${POSTGRES_DB:-postgres}
 
+      # Identity Service
+      IDENTITY_DB_APP_PASSWORD: ${IDENTITY_DB_APP_PASSWORD:?required}
+      IDENTITY_DB_MIGRATOR_PASSWORD: ${IDENTITY_DB_MIGRATOR_PASSWORD:?required}
+
+      # Claims Service
+      CLAIMS_DB_APP_PASSWORD: ${CLAIMS_DB_APP_PASSWORD:?required}
+      CLAIMS_DB_MIGRATOR_PASSWORD: ${CLAIMS_DB_MIGRATOR_PASSWORD:?required}
+
+      # Document Service
+      DOCUMENTS_DB_APP_PASSWORD: ${DOCUMENTS_DB_APP_PASSWORD:?required}
+      DOCUMENTS_DB_MIGRATOR_PASSWORD: ${DOCUMENTS_DB_MIGRATOR_PASSWORD:?required}
+
+      # Policy Service
+      POLICY_DB_APP_PASSWORD: ${POLICY_DB_APP_PASSWORD:?required}
+      POLICY_DB_MIGRATOR_PASSWORD: ${POLICY_DB_MIGRATOR_PASSWORD:?required}
+
+      # Adjudication Service
+      ADJUDICATION_DB_APP_PASSWORD: ${ADJUDICATION_DB_APP_PASSWORD:?required}
+      ADJUDICATION_DB_MIGRATOR_PASSWORD: ${ADJUDICATION_DB_MIGRATOR_PASSWORD:?required}
+
+      # Integration Service
+      INTEGRATION_DB_APP_PASSWORD: ${INTEGRATION_DB_APP_PASSWORD:?required}
+      INTEGRATION_DB_MIGRATOR_PASSWORD: ${INTEGRATION_DB_MIGRATOR_PASSWORD:?required}
+
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+      - ./scripts/infrastructure/verify-postgres.sh:/opt/claimiq/verify-postgres.sh:ro
 
     networks:
       - backend
@@ -21,11 +47,14 @@ services:
     healthcheck:
       test:
         - CMD-SHELL
-        - pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"
+        - >-
+          pg_isready -h 127.0.0.1
+          -U "$${POSTGRES_USER}"
+          -d "$${POSTGRES_DB}"
       interval: 10s
       timeout: 5s
-      retries: 5
-      start_period: 20s
+      retries: 10
+      start_period: 30s
 
     mem_limit: 512m
     cpus: 1.0
