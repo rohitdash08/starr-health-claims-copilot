@@ -2,8 +2,12 @@ services:
   postgres:
     ports:
       - "127.0.0.1:${POSTGRES_HOST_PORT:-5433}:5432"
-  
+
   redis:
     ports:
       - "127.0.0.1:${REDIS_HOST_PORT:-6380}:6379"
-      
+
+  rabbitmq:
+    ports:
+      - "127.0.0.1:${RABBITMQ_HOST_PORT:-5672}:5672"
+      - "127.0.0.1:${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
