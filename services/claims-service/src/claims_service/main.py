@@ -15,4 +15,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def ready() -> dict[str, str]:
         return {"service": config.service_name, "status": "ready"}
 
+    from .intake import install
+
+    install(app)
+
     return app
