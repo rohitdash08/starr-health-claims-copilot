@@ -1,0 +1,5 @@
+services:
+  policy:
+    environment:
+      CLAIMIQ_BEDROCK: "true"
+      AWS_REGION: ap-south-1

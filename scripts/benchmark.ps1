@@ -1,10 +1,12 @@
 param([Parameter(Mandatory)][string]$Pack,[ValidateSet(20,60)][int]$Count=20,
 [ValidateSet('true','false')][string]$Network='true',
+[switch]$Bedrock,
 [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9._:-]*$')][string]$Model,
 [string]$InfraEnv='D:\StartUp\ClaimIQ-Platform\.env',
 [string]$SandboxEnv='D:\StartUp\Starr-Health-Claims-Copilot\.env')
 $ErrorActionPreference='Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
+if ($Bedrock -and $Model) { throw 'Select Bedrock or Ollama, not both' }
 $oldModel=$env:CLAIMIQ_OLLAMA_MODEL
 $oldClaims=$env:BENCH_CLAIMS
 $oldPort=$env:PILOT_PORT
@@ -13,7 +15,10 @@ $env:PILOT_PORT='18002'
 $project="iqbench-"+[guid]::NewGuid().ToString("N").Substring(0,10)
 $flags=@('compose','-p',$project,'--env-file',$SandboxEnv,'--env-file',$InfraEnv,'--env-file','.env.pilot','-f','compose.yaml','-f','compose.pilot.yaml','-f','compose.benchmark.yaml')
 $auditMode='baseline'
-if ($Model) {
+if ($Bedrock) {
+    $flags+=@('-f','compose.bedrock.yaml','-f','compose.bedrock.benchmark.yaml')
+    $auditMode='model'
+} elseif ($Model) {
     $env:CLAIMIQ_OLLAMA_MODEL=$Model
     $flags+=@('-f','compose.llm.yaml')
     $auditMode='model'
@@ -36,8 +41,9 @@ try {
         if (!$available) { throw 'Local model server unavailable' }
         docker @flags exec -T ollama ollama pull $Model
         if ($LASTEXITCODE) { throw 'Model download failed' }
-        docker @flags exec -T ollama ollama run $Model 'Reply OK' | Out-Null
-        if ($LASTEXITCODE) { throw 'Model warmup failed' }
+    }
+    if ($Bedrock -or $Model) {
+        Write-Host "Loading model and checking grounded policy explanations..."
         Get-Content -Raw deploy/policy_probe.py | docker @flags exec -T policy /app/.venv/bin/python -
         if ($LASTEXITCODE) { throw 'Grounded explanation probe failed' }
     }
@@ -55,6 +61,9 @@ try {
     Get-Content -Raw deploy/audit_run.py | docker @flags exec -T claims /app/.venv/bin/python - $Count $auditMode
     if ($LASTEXITCODE) { throw 'Assessment validation failed' }
 } finally {
+    if ($Bedrock) {
+        docker @flags rm -s -f policy
+    }
     docker @flags stop
     Write-Host "Stopped $project. Volumes retained. Review disk usage before repeating."
     $env:CLAIMIQ_OLLAMA_MODEL=$oldModel
