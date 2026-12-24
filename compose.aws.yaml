@@ -1,0 +1,16 @@
+services:
+  portal:
+    build: ./frontend
+    restart: unless-stopped
+    ports: ["127.0.0.1:8080:80"]
+    networks: [backend]
+    depends_on: [claims]
+    tmpfs: [/var/cache/nginx]
+  claims:
+    environment:
+      CLAIMIQ_FIXTURE: "0"
+  receiver:
+    environment:
+      CLAIMIQ_FIXTURE: "0"
+  postgres:
+    shm_size: 256mb
