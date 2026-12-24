@@ -184,6 +184,17 @@ jobs:
 
           echo "PostgreSQL persistence verified."
 
+      - name: Build and exercise the isolated synthetic pilot
+        run: |
+          set -euo pipefail
+          export INTAKE_KEY="$(openssl rand -hex 32)"
+          export CI_OFFICER_PASSWORD="$(openssl rand -hex 24)"
+          export OFFICER_USERS="$(printf '{"demo":"%s"}' "$CI_OFFICER_PASSWORD")"
+          export COMPOSE_FILE=compose.yaml:compose.pilot.yaml
+          docker compose config --quiet
+          docker compose up -d --build
+          docker compose exec -T -e CI_OFFICER_PASSWORD="$CI_OFFICER_PASSWORD" document /app/.venv/bin/python - < scripts/ci_pilot.py
+
       - name: Display resource consumption
         run: docker stats --no-stream
 

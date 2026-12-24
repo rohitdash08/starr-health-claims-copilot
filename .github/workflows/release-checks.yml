@@ -1,0 +1,27 @@
+name: Portal and benchmark checks
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci && npm test && npm run build
+        working-directory: frontend
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install uv==0.7.2
+          uv run --project services/document-service --locked python -m pytest -q evaluations/test_benchmark.py
+          for script in deploy/*.sh; do bash -n "$script"; done
+          python -c 'from deploy.init import generate; print(generate("1.1.1.1","https://example.invalid","test","test"))' > "$RUNNER_TEMP/env"
+          export BENCH_CLAIMS="$RUNNER_TEMP"
+          for mode in aws benchmark; do
+            docker compose --env-file "$RUNNER_TEMP/env" -f compose.yaml -f compose.pilot.yaml -f compose.$mode.yaml config --quiet
+          done
