@@ -30,6 +30,7 @@ const brand = (
     ClaimIQ
   </div>
 );
+type Queue = { rows: Row[]; counts: number[]; average: number | string | null };
 const stages = [
   "All claims",
   "Awaiting review",
@@ -44,7 +45,7 @@ const duration = (s: number) =>
       ? Math.floor(s / 60) + "m"
       : Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m";
 function App() {
-  const [session, set] = useState<{ api: Api; user: string; rows: Row[] }>(),
+  const [session, set] = useState<{ api: Api; user: string; rows: Queue }>(),
     [error, err] = useState(""),
     [busy, wait] = useState(false);
   function logout() {
@@ -81,7 +82,7 @@ function App() {
           err("");
           try {
             const api = connect(user, String(f.get("password")), logout);
-            set({ api, user, rows: await api<Row[]>() });
+            set({ api, user, rows: await api<Queue>("/queue") });
           } catch (e) {
             err((e as Error).message);
           } finally {
@@ -127,14 +128,16 @@ function Workspace({
 }: {
   api: Api;
   user: string;
-  rows: Row[];
+  rows: Queue;
   logout: () => void;
 }) {
   const [data, update] = useState(rows),
     [filter, choose] = useState(0),
     [q, search] = useState(""),
     [job, select] = useState(""),
-    [limit, more] = useState(12),
+    [page, setPage] = useState(1),
+    [source, setSource] = useState("all"),
+    [order, setOrder] = useState("newest"),
     [error, err] = useState(""),
     [busy, wait] = useState(false),
     [upload, show] = useState(false);
@@ -142,9 +145,21 @@ function Workspace({
   async function refresh() {
     const id = ++serial.current;
     try {
-      const list = await api<Row[]>();
+      const list = await api<Queue>(
+        "/queue?" +
+          new URLSearchParams({
+            q: q.trim(),
+            stage: String(filter),
+            page: String(page),
+            order,
+            source,
+          }),
+      );
       if (id === serial.current) {
         update(list);
+        setPage(
+          Math.min(page, Math.max(1, Math.ceil(list.counts[filter] / 12))),
+        );
         err("");
       }
     } catch (e) {
@@ -152,32 +167,25 @@ function Workspace({
     }
   }
   useEffect(() => {
+    if (job) return;
+    const debounce = setTimeout(refresh, 200);
     const timer = setInterval(() => {
       if (!document.hidden) void refresh();
     }, 15000);
-    return () => clearInterval(timer);
-  }, []);
+    return () => {
+      serial.current++;
+      clearTimeout(debounce);
+      clearInterval(timer);
+    };
+  }, [filter, page, source, order, q, job]);
   function go(i: number) {
     choose(i);
     select("");
-    search("");
-    more(12);
-    void refresh();
+    setPage(1);
   }
-  const counts = stages.map((s, i) =>
-    i ? data.filter((r) => stage(r) === s).length : data.length,
-  );
-  const visible = data.filter(
-    (r) =>
-      (!filter || stage(r) === stages[filter]) &&
-      r.claim_id.toLowerCase().includes(q.trim().toLowerCase()),
-  );
-  const avg = counts[3]
-    ? duration(
-        data.reduce((n, r) => n + (r.reviewed_at ? Number(r.seconds) : 0), 0) /
-          counts[3],
-      )
-    : "—";
+  const { rows: visible, counts, average } = data;
+  const avg = average === null ? "—" : duration(Number(average));
+  const pages = Math.max(1, Math.ceil(counts[filter] / 12));
   return (
     <div className="shell">
       <nav>
@@ -214,7 +222,6 @@ function Workspace({
             user={user}
             back={() => {
               select("");
-              void refresh();
             }}
           />
         ) : (
@@ -259,8 +266,8 @@ function Workspace({
               ))}
             </div>
             <p>
-              Latest {data.length} of up to 250 claims · Turnaround averages
-              submission to officer review for reviewed claims.
+              {counts[0]} matching claims · Turnaround averages submission to
+              officer review for reviewed claims.
             </p>
             <section className="panel">
               <header>
@@ -271,7 +278,11 @@ function Workspace({
                     aria-label="Find claim"
                     placeholder="Search claim ID"
                     value={q}
-                    onChange={(e) => search(e.target.value)}
+                    maxLength={128}
+                    onChange={(e) => {
+                      setPage(1);
+                      search(e.target.value);
+                    }}
                   />
                   <button
                     className="ghost"
@@ -282,6 +293,47 @@ function Workspace({
                   </button>
                 </aside>
               </header>
+              <div className="queue-tools">
+                <label>
+                  Source
+                  <select
+                    value={source}
+                    onChange={(e) => {
+                      setSource(e.target.value);
+                      setPage(1);
+                    }}
+                  >
+                    <option value="all">All sources</option>
+                    <option value="manual">Officer upload</option>
+                    <option value="eval">Evaluation</option>
+                  </select>
+                </label>
+                <label>
+                  Sort by
+                  <select
+                    value={order}
+                    onChange={(e) => {
+                      setOrder(e.target.value);
+                      setPage(1);
+                    }}
+                  >
+                    <option value="newest">Newest first</option>
+                    <option value="oldest">Oldest first</option>
+                    <option value="elapsed">Longest elapsed</option>
+                  </select>
+                </label>
+                <button
+                  className="ghost"
+                  onClick={() => {
+                    go(0);
+                    search("");
+                    setSource("all");
+                    setOrder("newest");
+                  }}
+                >
+                  Reset filters
+                </button>
+              </div>
               <div className="tabs">
                 {stages.map((s, i) => (
                   <button
@@ -312,7 +364,7 @@ function Workspace({
                     </tr>
                   </thead>
                   <tbody>
-                    {visible.slice(0, limit).map((r) => (
+                    {visible.map((r) => (
                       <tr key={r.job} onClick={() => select(r.job)}>
                         <td>
                           <button className="link">{r.claim_id}</button>
@@ -345,10 +397,24 @@ function Workspace({
                 </table>
               </div>
               {!visible.length && <center>No claims match this view.</center>}
-              {visible.length > limit && (
-                <button className="ghost" onClick={() => more(limit + 12)}>
-                  Show more
-                </button>
+              {pages > 1 && (
+                <div className="queue-tools">
+                  <button
+                    disabled={page <= 1}
+                    onClick={() => setPage(page - 1)}
+                  >
+                    Previous
+                  </button>
+                  <span aria-live="polite">
+                    Page {page} of {pages}
+                  </span>
+                  <button
+                    disabled={page >= pages}
+                    onClick={() => setPage(page + 1)}
+                  >
+                    Next
+                  </button>
+                </div>
               )}
             </section>
           </>
