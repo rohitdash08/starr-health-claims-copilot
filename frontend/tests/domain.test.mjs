@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   checkFiles,
   reviewSummary,
+  invoiceChecks,
   valid,
   stage,
   sources,
@@ -73,4 +74,19 @@ test("review distinguishes withheld explanations from approvals", () => {
   assert.match(result[0], /Resolve/);
   assert.match(result[1], /Original evidence retained/);
   assert.match(result[2], /withheld/);
+});
+
+test("duplicate review links only valid invoice source lines", () => {
+  const page = {
+    ordinal: 0,
+    page: 1,
+    kind: "bill",
+    lines: [{}],
+    invoices: [{ line: 0 }, { line: 99 }],
+  };
+  assert.equal(invoiceChecks([page], []).length, 0);
+  const links = invoiceChecks([page], ["verify_invoice_collision"]);
+  assert.equal(links.length, 1);
+  assert.equal(links[0].line, 0);
+  assert.equal(links[0].page, page);
 });

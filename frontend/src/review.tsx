@@ -8,6 +8,7 @@ import {
   stage,
   sources,
   reviewTasks,
+  invoiceChecks,
   reviewSummary,
   paise,
   rupees,
@@ -230,6 +231,30 @@ export function Review({
                   conclusion.
                 </p>
               )}
+              {a.reasons.includes("verify_invoice_collision") && (
+                <p>
+                  An invoice number also appears on another claim. Confirm the
+                  hospital, patient and dates before treating it as a duplicate.
+                </p>
+              )}
+              {a.reasons.includes("verify_bill_similarity") && (
+                <p>
+                  Compare the itemised charges and issuer. The match needs
+                  verification.
+                </p>
+              )}
+              {invoiceChecks(pages, a.reasons).map((check) => (
+                <button
+                  key={check.label}
+                  className="inspect"
+                  onClick={() => {
+                    view(check.page, check.line);
+                    t("Bill lines");
+                  }}
+                >
+                  {check.label}
+                </button>
+              ))}
               {tasks.map((task) => (
                 <button
                   key={task.label}
