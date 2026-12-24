@@ -79,6 +79,12 @@ def main():
     ids = {r["claim_id"] for r in index}
     if len(ids) != args.count or len(gold) != 20 or not set(gold) <= ids:
         raise SystemExit("Index and gold coverage mismatch")
+    inconsistent = sorted(
+        cid for cid, record in gold.items()
+        if record["decision"] == "approve"
+        and record["total_billed"] != record["payable_amount"]
+    )
+    print("Gold approvals with a different billed and payable amount:", inconsistent)
     rows = []
     with httpx.Client(timeout=30, trust_env=False) as client:
         for item in index:
