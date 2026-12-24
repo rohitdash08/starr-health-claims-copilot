@@ -1,0 +1,115 @@
+x-service: &service
+  networks: [backend]
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  depends_on:
+    bootstrap: {condition: service_completed_successfully}
+x-claims: &claims
+  PGHOST: postgres
+  PGDATABASE: claimiq_claims
+  PGUSER: claims_app
+  PGPASSWORD: ${CLAIMS_DB_APP_PASSWORD}
+x-doc: &doc
+  PGHOST: postgres
+  PGDATABASE: claimiq_documents
+  PGUSER: documents_app
+  PGPASSWORD: ${DOCUMENTS_DB_APP_PASSWORD}
+x-services: &services
+  INTAKE_KEY: ${INTAKE_KEY:?Set internal secret}
+  DOCUMENT_INTERNAL_BASE: http://document:8003
+  INTEGRATION_INTERNAL_BASE: http://integration:8006
+  ADJUDICATION_INTERNAL_BASE: http://adjudication:8005
+x-broker: &broker
+  RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER}
+  RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS}
+  RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_DEFAULT_VHOST}
+  RABBITMQ_HOST: rabbitmq
+x-core: &core
+  STARR_ENABLE_SUBMIT: ${STARR_ENABLE_SUBMIT:-false}
+  STARR_OFFICER_KEY: ${STARR_OFFICER_KEY:-}
+services:
+  bootstrap:
+    build: ./services/claims-service
+    networks: [backend]
+    depends_on:
+      postgres: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+    volumes:
+      - ./scripts/pilot.py:/opt/claimiq/pilot.py:ro
+      - ./scripts/infrastructure/messaging/broker.py:/opt/claimiq/messaging/broker.py:ro
+      - ./services/claims-service/src/claims_service/intake.sql:/opt/claimiq/claims.sql:ro
+      - ./services/document-service/src/document_service/intake.sql:/opt/claimiq/documents.sql:ro
+      - ./services/integration-service/src/integration_service/submission.sql:/opt/claimiq/integration.sql:ro
+    command: [/app/.venv/bin/python, /opt/claimiq/pilot.py, migrate]
+    environment:
+      <<: *broker
+      CLAIMS_DB_MIGRATOR_PASSWORD: ${CLAIMS_DB_MIGRATOR_PASSWORD}
+      DOCUMENTS_DB_MIGRATOR_PASSWORD: ${DOCUMENTS_DB_MIGRATOR_PASSWORD}
+      INTEGRATION_DB_MIGRATOR_PASSWORD: ${INTEGRATION_DB_MIGRATOR_PASSWORD}
+  claims:
+    <<: *service
+    build: ./services/claims-service
+    ports: ["127.0.0.1:${PILOT_PORT:-8002}:8002"]
+    environment:
+      <<: [*claims, *services, *core]
+      OFFICER_USERS: ${OFFICER_USERS:?Set officer accounts}
+      ENABLE_EVAL_API: ${ENABLE_EVAL_API:-false}
+      EVAL_PUBLIC_BASE: ${EVAL_PUBLIC_BASE:-http://127.0.0.1:8002}
+      EVAL_FILE_ORIGIN: ${EVAL_FILE_ORIGIN:-https://example.invalid}
+  assessor:
+    <<: *service
+    build: ./services/claims-service
+    command: [/app/.venv/bin/python, -m, claims_service.assess]
+    environment:
+      <<: [*claims, *services]
+  dispatcher:
+    <<: *service
+    build: ./services/claims-service
+    volumes: ["./scripts/pilot.py:/opt/claimiq/pilot.py:ro"]
+    command: [/app/.venv/bin/python, /opt/claimiq/pilot.py, claims_service.dispatch]
+    environment:
+      <<: [*claims, *broker]
+  receiver:
+    <<: *service
+    build: ./services/document-service
+    volumes: ["./scripts/pilot.py:/opt/claimiq/pilot.py:ro"]
+    command: [/app/.venv/bin/python, /opt/claimiq/pilot.py, document_service.receive]
+    environment:
+      <<: [*doc, *broker]
+      CLAIMS_INTERNAL_BASE: http://claims:8002
+      INTAKE_KEY: ${INTAKE_KEY}
+      EVAL_FILE_ORIGIN: ${EVAL_FILE_ORIGIN:-https://example.invalid}
+  document:
+    <<: *service
+    build: ./services/document-service
+    environment:
+      <<: *doc
+      INTAKE_KEY: ${INTAKE_KEY}
+  policy:
+    <<: *service
+    build: ./services/policy-service
+    environment:
+      INTAKE_KEY: ${INTAKE_KEY}
+      CLAIMIQ_OLLAMA_MODEL: ${CLAIMIQ_OLLAMA_MODEL:-}
+      CLAIMIQ_OLLAMA_BASE: ${CLAIMIQ_OLLAMA_BASE:-http://127.0.0.1:11434}
+  adjudication:
+    <<: *service
+    build: ./services/adjudication-service
+    environment:
+      INTAKE_KEY: ${INTAKE_KEY}
+      POLICY_INTERNAL_BASE: http://policy:8004
+  integration:
+    <<: *service
+    build: ./services/integration-service
+    environment:
+      <<: *core
+      INTAKE_KEY: ${INTAKE_KEY}
+      PGHOST: postgres
+      PGDATABASE: claimiq_integration
+      PGUSER: integration_app
+      PGPASSWORD: ${INTEGRATION_DB_APP_PASSWORD}
+      STARR_SOAP_USERNAME: ${STARR_SOAP_USERNAME:-}
+      STARR_SOAP_PASSWORD: ${STARR_SOAP_PASSWORD:-}
+  identity:
+    <<: *service
+    build: ./services/identity-service
