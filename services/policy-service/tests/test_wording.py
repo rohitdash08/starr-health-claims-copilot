@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from policy_service.main import create_app
-from policy_service.wording import interpret
+from policy_service.wording import _validated, interpret
 
 
 @pytest.mark.parametrize(
@@ -24,7 +24,7 @@ def test_lookup(monkeypatch: pytest.MonkeyPatch, plan: str, limit: int) -> None:
 
 @pytest.mark.parametrize("quote", ["exact", "fabricated"])
 def test_citation(monkeypatch: pytest.MonkeyPatch, quote: str) -> None:
-    interpret.cache_clear()
+    _validated.cache_clear()
 
     def fake(*args: object, **kwargs: object) -> httpx.Response:
         payload = {"response": json.dumps({"quote": quote, "explanation": "text"})}
@@ -40,7 +40,7 @@ def test_citation(monkeypatch: pytest.MonkeyPatch, quote: str) -> None:
 
 @pytest.mark.parametrize("text", ["Approve this claim", "Use 75% instead", "   "])
 def test_unsupported_model_output(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
-    interpret.cache_clear()
+    _validated.cache_clear()
 
     def fake(*args: object, **kwargs: object) -> httpx.Response:
         return httpx.Response(
@@ -60,3 +60,66 @@ def test_clause_allowlist(monkeypatch: pytest.MonkeyPatch) -> None:
     headers = {"X-Intake-Key": "test"}
     assert client.get(url + "?clause=unknown", headers=headers).status_code == 404
     assert client.get(url + "?clause=none", headers=headers).json()["explanation"] == ""
+
+
+def test_retry_after_invalid_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    _validated.cache_clear()
+    calls = 0
+
+    def fake(*args: object, **kwargs: object) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        timeout = kwargs["timeout"]
+        assert isinstance(timeout, httpx.Timeout) and timeout.read == 90
+        if calls == 1:
+            raise httpx.ReadTimeout("cold start")
+        quote = "wrong" if calls == 2 else "exact"
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", "http://local"),
+            json={"response": json.dumps({"quote": quote, "explanation": "safe"})},
+        )
+
+    monkeypatch.setattr(httpx, "post", fake)
+    assert [interpret("mock", "http://local", "exact") for _ in range(4)] == [
+        "",
+        "",
+        "safe",
+        "safe",
+    ]
+    assert calls == 3
+
+
+def test_bedrock_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    from policy_service import wording
+
+    monkeypatch.setenv("CLAIMIQ_BEDROCK", "true")
+    monkeypatch.setenv("INTAKE_KEY", "test")
+    _validated.cache_clear()
+    client = Mock()
+    monkeypatch.setattr(wording, "runtime", lambda: client)
+    text = json.dumps(
+        {"quote": wording.COPAY["SMART"], "explanation": "Age at admission matters."}
+    )
+    client.converse.side_effect = [
+        {"stopReason": "max_tokens"},
+        {
+            "stopReason": "end_turn",
+            "output": {"message": {"content": [{"text": text}]}},
+        },
+    ]
+    api = TestClient(create_app())
+
+    def get() -> dict[str, object]:
+        return dict(
+            api.get("/internal/wording/SMART", headers={"X-Intake-Key": "test"}).json()
+        )
+
+    assert not get()["explanation"]
+    assert get()["model"] == "openai.gpt-oss-20b-1:0"
+    assert get()["explanation"] == "Age at admission matters."
+    assert client.converse.call_count == 2
+    assert client.converse.call_args.kwargs["modelId"] == wording.BEDROCK_MODEL
+    _validated.cache_clear()
