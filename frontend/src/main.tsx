@@ -2,6 +2,9 @@ import { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Layers,
+  ListChecks,
+  CircleAlert,
+  Activity,
   Inbox,
   History,
   Plus,
@@ -140,6 +143,9 @@ function Workspace({
     [order, setOrder] = useState("newest"),
     [error, err] = useState(""),
     [busy, wait] = useState(false),
+    [filesSelected, chooseFiles] = useState<File[]>([]),
+    [updated, stamp] = useState(() => new Date()),
+    [opening, open] = useState(false),
     [upload, show] = useState(false);
   const serial = useRef(0);
   async function refresh() {
@@ -157,6 +163,7 @@ function Workspace({
       );
       if (id === serial.current) {
         update(list);
+        stamp(new Date());
         setPage(
           Math.min(page, Math.max(1, Math.ceil(list.counts[filter] / 12))),
         );
@@ -167,7 +174,7 @@ function Workspace({
     }
   }
   useEffect(() => {
-    if (job) return;
+    if (job || upload) return;
     const debounce = setTimeout(refresh, 200);
     const timer = setInterval(() => {
       if (!document.hidden) void refresh();
@@ -177,7 +184,32 @@ function Workspace({
       clearTimeout(debounce);
       clearInterval(timer);
     };
-  }, [filter, page, source, order, q, job]);
+  }, [filter, page, source, order, q, job, upload]);
+  async function oldest() {
+    open(true);
+    err("");
+    try {
+      const result = await api<Queue>(
+        "/queue?" +
+          new URLSearchParams({
+            q: q.trim(),
+            stage: "1",
+            page: "1",
+            order: "oldest",
+            source,
+          }),
+      );
+      if (result.rows.length) select(result.rows[0].job);
+      else {
+        go(1);
+        err("No matching claims remain for review.");
+      }
+    } catch (e) {
+      err((e as Error).message);
+    } finally {
+      open(false);
+    }
+  }
   function go(i: number) {
     choose(i);
     select("");
@@ -191,8 +223,8 @@ function Workspace({
       <nav>
         {brand}
         <small>STARR HEALTH</small>
-        {[Files, Inbox, History].map((Icon, i) => {
-          const k = [0, 1, 3][i];
+        {[Files, Inbox, History, Activity, CircleAlert].map((Icon, i) => {
+          const k = [0, 1, 3, 2, 4][i];
           return (
             <button
               key={k}
@@ -200,7 +232,15 @@ function Workspace({
               onClick={() => go(k)}
             >
               <Icon />
-              {["Overview", "Review queue", "Reviewed"][i]}
+              {
+                [
+                  "Overview",
+                  "Review queue",
+                  "Reviewed",
+                  "Processing",
+                  "Failed",
+                ][i]
+              }
               {i === 1 && <b>{counts[1]}</b>}
             </button>
           );
@@ -234,12 +274,17 @@ function Workspace({
                     ? "Review queue"
                     : filter === 3
                       ? "Reviewed claims"
-                      : "Claims overview"}
+                      : filter === 2
+                        ? "Processing"
+                        : filter === 4
+                          ? "Failed claims"
+                          : "Claims overview"}
                 </h1>
               </div>
               <button
                 onClick={() => {
                   err("");
+                  chooseFiles([]);
                   show(true);
                 }}
               >
@@ -254,7 +299,7 @@ function Workspace({
                   <span>
                     {
                       [
-                        "Recent claims",
+                        "Total claims",
                         "Awaiting review",
                         "In progress",
                         "Avg. turnaround",
@@ -265,10 +310,54 @@ function Workspace({
                 </section>
               ))}
             </div>
-            <p>
-              {counts[0]} matching claims · Turnaround averages submission to
-              officer review for reviewed claims.
-            </p>
+            <section className="pulse panel">
+              <div>
+                <header>
+                  <b>Review progress</b>
+                  <span>
+                    {counts[3]} of {counts[0]} reviewed
+                  </span>
+                </header>
+                <div className="distribution" aria-hidden="true">
+                  {[3, 1, 2, 4].map((k) => (
+                    <span
+                      key={k}
+                      style={{
+                        width: (100 * counts[k]) / Math.max(counts[0], 1) + "%",
+                      }}
+                    />
+                  ))}
+                </div>
+                <div className="legend">
+                  {[3, 1, 2, 4].map((k) => (
+                    <button
+                      key={k}
+                      aria-pressed={filter === k}
+                      onClick={() => go(k)}
+                    >
+                      {stages[k]} · {counts[k]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <button disabled={opening || !counts[1]} onClick={oldest}>
+                <ListChecks />
+                {opening ? "Opening…" : "Review oldest"}
+              </button>
+            </section>
+            <div className="sync">
+              <p>
+                Metrics reflect search and source filters. Turnaround ends at
+                officer review.
+              </p>
+              <p>
+                {error ? "Last successful update" : "Updated"}{" "}
+                {updated.toLocaleTimeString("en-IN", {
+                  timeZone: "Asia/Kolkata",
+                })}{" "}
+                IST
+              </p>
+            </div>
             <section className="panel">
               <header>
                 <h2>Claim activity</h2>
@@ -481,11 +570,30 @@ function Workspace({
                 <input
                   type="file"
                   name="files"
+                  onChange={(e) =>
+                    chooseFiles(Array.from(e.target.files ?? []))
+                  }
                   accept=".pdf,.jpg,.jpeg,.png"
                   multiple
                   required
                 />
               </label>
+              {filesSelected.length > 0 && (
+                <details className="manifest" open>
+                  <summary>
+                    {filesSelected.length} files ·{" "}
+                    {(
+                      filesSelected.reduce((n, f) => n + f.size, 0) / 1048576
+                    ).toFixed(2)}{" "}
+                    MiB
+                  </summary>
+                  {filesSelected.map((f, n) => (
+                    <p key={n}>
+                      {n + 1}. {f.name}
+                    </p>
+                  ))}
+                </details>
+              )}
               <p>Up to 64 files · 20 MiB each · 80 MiB total</p>
               {error && <p role="alert">{error}</p>}
               <button disabled={busy}>

@@ -4,6 +4,7 @@ import { type Api } from "./api";
 import {
   coreAction,
   type Detail,
+  type Action,
   type Page,
   valid,
   stage,
@@ -117,6 +118,8 @@ export function Review({
 }) {
   const [d, set] = useState<Detail>(),
     [error, err] = useState(""),
+    [draft, confirmReview] = useState<Action>(),
+    [needle, find] = useState(""),
     [tab, t] = useState("Fields"),
     [idx, i] = useState(0),
     [line, l] = useState(-1),
@@ -196,6 +199,28 @@ export function Review({
       )}
       {d && a && r && (
         <>
+          <ol className="journey" aria-label="Claim progress">
+            {[
+              "Received",
+              "Evidence available",
+              "Assessed",
+              "Officer review",
+            ].map((title, n) => (
+              <li
+                key={title}
+                data-done={
+                  n === 1 ? pages.length > 0 : n !== 3 || !!d.reviewed_at
+                }
+              >
+                {n + 1} · {title}
+                {n === 1
+                  ? " (" + pages.length + " pages)"
+                  : n === 3 && d.reviewed_at
+                    ? " complete"
+                    : ""}
+              </li>
+            ))}
+          </ol>
           <section className="panel summary">
             {[
               ["Billed", rupees(total)],
@@ -464,16 +489,7 @@ export function Review({
                         );
                         return;
                       }
-                      if (
-                        confirm(
-                          "Record " +
-                            action.decision +
-                            " for " +
-                            rupees(action.payable_amount) +
-                            "? This review is final.",
-                        )
-                      )
-                        void save("review", action);
+                      confirmReview(action);
                     }}
                   >
                     <label>
@@ -515,6 +531,30 @@ export function Review({
             <section className="panel pad evidence">
               {p ? (
                 <>
+                  <header className="sourcebar">
+                    <h2>Source evidence</h2>
+                    <aside>
+                      <button
+                        className="ghost"
+                        aria-label="Previous page"
+                        disabled={!idx}
+                        onClick={() => view(pages[idx - 1], -1)}
+                      >
+                        ‹
+                      </button>
+                      <span>
+                        {idx + 1} / {pages.length}
+                      </span>
+                      <button
+                        className="ghost"
+                        aria-label="Next page"
+                        disabled={idx >= pages.length - 1}
+                        onClick={() => view(pages[idx + 1], -1)}
+                      >
+                        ›
+                      </button>
+                    </aside>
+                  </header>
                   <select
                     aria-label="Source page"
                     value={idx}
@@ -557,11 +597,28 @@ export function Review({
                   />
                   <details>
                     <summary>OCR transcript</summary>
-                    {p.lines.map((x, n) => (
-                      <button className="link" key={n} onClick={() => l(n)}>
-                        {x.text}
-                      </button>
-                    ))}
+                    <input
+                      type="search"
+                      aria-label="Search transcript"
+                      placeholder="Find text on this page"
+                      value={needle}
+                      onChange={(e) => find(e.target.value)}
+                    />
+                    {!p.lines.some((x) =>
+                      x.text
+                        .toLowerCase()
+                        .includes(needle.trim().toLowerCase()),
+                    ) && <p>No matching text on this page.</p>}
+                    {p.lines.map(
+                      (x, n) =>
+                        x.text
+                          .toLowerCase()
+                          .includes(needle.trim().toLowerCase()) && (
+                          <button className="link" key={n} onClick={() => l(n)}>
+                            {x.text}
+                          </button>
+                        ),
+                    )}
                   </details>
                 </>
               ) : (
@@ -570,6 +627,57 @@ export function Review({
             </section>
           </div>
         </>
+      )}
+      {draft && r && d && (
+        <dialog
+          aria-labelledby="review-title"
+          className="verify"
+          ref={(node) => {
+            if (node && !node.open) node.showModal();
+          }}
+          onCancel={() => confirmReview(undefined)}
+        >
+          <small>FINAL REVIEW</small>
+          <h2 id="review-title">Confirm {d.claim_id}</h2>
+          <p>
+            This saves the review permanently. Sending to the core is a separate
+            step.
+          </p>
+          <article>
+            Recommendation
+            <strong>
+              {r.decision} · {rupees(r.payable_amount)}
+            </strong>
+          </article>
+          <article>
+            Your decision
+            <strong>
+              {draft.decision} · {rupees(draft.payable_amount)}
+            </strong>
+          </article>
+          <p>Reason</p>
+          <b>{draft.reason}</b>
+          {r.fraud_flags.length > 0 && (
+            <p className="notice">
+              Check before saving ·{" "}
+              {r.fraud_flags.map((x) => x.replaceAll("_", " ")).join(", ")}
+            </p>
+          )}
+          <header>
+            <button className="ghost" onClick={() => confirmReview(undefined)}>
+              Edit
+            </button>
+            <button
+              disabled={busy}
+              onClick={() => {
+                confirmReview(undefined);
+                void save("review", draft);
+              }}
+            >
+              Confirm review
+            </button>
+          </header>
+        </dialog>
       )}
       {!a && error && <p role="alert">{error}</p>}
     </>

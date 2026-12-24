@@ -31,4 +31,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Compose validation failed' }
 docker @flags up -d --build
 if ($LASTEXITCODE -ne 0) { throw 'Pilot startup failed. Inspect bootstrap and service logs.' }
 docker @flags ps
-Write-Host 'Open http://127.0.0.1:8002/ using officer1 and its password from your private .env.pilot.'
+docker compose -f frontend/compose.yaml up -d --build
+if ($LASTEXITCODE -ne 0) { throw 'React portal startup failed. Check port 8080 and frontend logs.' }
+Write-Host 'React officer portal: http://127.0.0.1:8080/ (use .env.pilot credentials)' -ForegroundColor Green
+Write-Host 'Port 8002 is the API and legacy desk.'
