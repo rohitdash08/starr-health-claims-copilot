@@ -288,3 +288,44 @@ def test_reasoning_is_bounded(monkeypatch: pytest.MonkeyPatch, mode: str) -> Non
     assert sum("explanation" in r for r in output["citations"]) == int(
         mode == "success"
     )
+
+
+@pytest.mark.parametrize(
+    ("other_kind", "member", "review"),
+    [
+        ("bill", "Test Person", False),
+        ("discharge", "Test Person", True),
+        ("id", "Another Member", True),
+        ("bill", "", True),
+    ],
+)
+def test_numbered_name_needs_independent_confirmation(
+    other_kind: str, member: str, review: bool
+) -> None:
+    data, terms = fixture()
+    data.policy["MemberName"] = member
+    pages = data.documents["pages"]
+    pages[1]["fields"][-1]["value"] = "3 Test Person ,"
+    fields = [{"field": "patient_name", "value": "Test Person"}]
+    if other_kind == "bill":
+        pages[0]["fields"].extend(fields)
+    else:
+        pages.append({"kind": other_kind, "fields": fields})
+    result = assess(data, terms)
+    assert (result["result"]["decision"] == "query") == review
+    assert pages[1]["fields"][-1]["value"] == "3 Test Person ,"
+    if member == "Another Member":
+        assert "name_age_mismatch" in result["result"]["fraud_flags"]
+
+
+def test_numbered_name_keeps_conflicting_id() -> None:
+    data, terms = fixture()
+    pages = data.documents["pages"]
+    pages[1]["fields"][-1]["value"] = "3 Test Person ,"
+    pages[0]["fields"].append({"field": "patient_name", "value": "Test Person"})
+    pages.append(
+        {"kind": "id", "fields": [{"field": "patient_name", "value": "Other Member"}]}
+    )
+    result = assess(data, terms)["result"]
+    assert result["decision"] == "query"
+    assert "name_age_mismatch" in result["fraud_flags"]
