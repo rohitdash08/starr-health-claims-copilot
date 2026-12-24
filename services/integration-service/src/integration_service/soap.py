@@ -5,6 +5,7 @@ import random
 import threading
 import time
 import xml.etree.ElementTree as xml
+from collections.abc import Callable
 from decimal import Decimal, InvalidOperation
 
 import httpx
@@ -127,11 +128,19 @@ class Core:
             self.remaining -= 1
             return self.token
 
-    def call(self, operation: str, fields: dict[str, str]) -> dict[str, str]:
+    def call(
+        self,
+        operation: str,
+        fields: dict[str, str],
+        *,
+        before_send: Callable[[], None] | None = None,
+    ) -> dict[str, str]:
         for attempt in range(3):
             token = ""
             try:
                 token = self.reserve()
+                if before_send is not None:
+                    before_send()
                 return self.post(operation, {"SessionToken": token, **fields})
             except CoreError as exc:
                 code = str(exc)
@@ -141,7 +150,11 @@ class Core:
                             self.remaining = 0
                 if code not in RETRYABLE or attempt == 2:
                     raise
-                if operation == "SubmitClaimDecision" and code == "UNAVAILABLE":
+                if (
+                    operation == "SubmitClaimDecision"
+                    and token
+                    and code == "UNAVAILABLE"
+                ):
                     # Never replay a write until status has been investigated.
                     raise
                 time.sleep(0.2 * (2**attempt) + random.uniform(0, 0.1))
@@ -165,6 +178,13 @@ class Core:
             not reference
             or status.get("ReferenceNumber") != reference
             or not status.get("Status")
+            or status["Status"].upper()
+            in {"PENDING", "PROCESSING", "FAILED", "ERROR", "NOT_FOUND", "UNKNOWN"}
+            or status.get("ClaimId", fields["ClaimId"]) != fields["ClaimId"]
+            or (
+                "Decision" in status
+                and status["Decision"].upper() != fields.get("Decision")
+            )
             or not amount.is_finite()
             or amount != Decimal(fields["PayableAmount"])
         ):

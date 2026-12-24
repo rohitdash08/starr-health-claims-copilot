@@ -27,7 +27,7 @@ class Decision(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     claim_id: Identifier
     officer: Identifier
-    decision: Literal["approve", "partial", "reject", "query"]
+    decision: Literal["approve", "partial", "reject"]
     payable_amount: Decimal = Field(ge=0, decimal_places=2, max_digits=16)
     remarks: str = Field(
         min_length=1, max_length=1000, pattern=r"^[^\x00-\x08\x0b-\x1f]+$"
@@ -81,12 +81,16 @@ def submit(core: Core, decision: Decision) -> dict[str, str]:
                 # Even matching amount cannot prove identity. Replay only the
                 # durable RequestId after a successful status consultation.
                 core.call("GetClaimStatus", {"ClaimId": decision.claim_id})
-            db.execute(
-                """UPDATE app.starr_submission SET attempts=attempts+1
-                     WHERE claim_id=%s""",
-                (decision.claim_id,),
-            )
-            reply = core.call("SubmitClaimDecision", fields)
+
+            def record_attempt() -> None:
+                # Commit before each wire attempt, only after successful login.
+                db.execute(
+                    """UPDATE app.starr_submission SET attempts=attempts+1
+                         WHERE claim_id=%s""",
+                    (decision.claim_id,),
+                )
+
+            reply = core.call("SubmitClaimDecision", fields, before_send=record_attempt)
             reference = reply.get("ReferenceNumber")
             if not reference:
                 raise CoreError("RECONCILIATION_REQUIRED")
@@ -133,6 +137,8 @@ def install(app: FastAPI) -> None:
             raise HTTPException(403, "Manual approval required")
         if request.decision == "reject" and request.payable_amount != 0:
             raise HTTPException(422, "Rejection must have zero payable")
+        if request.decision != "reject" and request.payable_amount <= 0:
+            raise HTTPException(422, "Payment must be positive")
         try:
             return submit(core, request)
         except CoreError as exc:

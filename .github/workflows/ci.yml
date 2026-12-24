@@ -85,6 +85,25 @@ jobs:
       - name: Run automated tests
         run: uv run --locked pytest -v --tb=short
 
+      - name: Verify SOAP recovery against disposable PostgreSQL 17
+        if: matrix.service == 'integration-service'
+        run: |
+          set -euo pipefail
+          export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          db=$(docker run -d --rm -p 127.0.0.1::5432 -e POSTGRES_PASSWORD \
+            -e POSTGRES_DB=claimiq_m6_test postgres:17)
+          trap 'docker stop "$db" >/dev/null' EXIT
+          for attempt in {1..30}; do
+            if docker exec "$db" pg_isready -h 127.0.0.1 -U postgres -d claimiq_m6_test; then
+              break
+            fi
+            sleep 1
+          done
+          addr=$(docker port "$db" 5432/tcp)
+          export M6_TEST_DSN="postgresql://postgres:$POSTGRES_PASSWORD@$addr/claimiq_m6_test"
+          uv run --locked pytest -q tests/test_submission_db.py --tb=short
+
   ci-success:
     name: CI Success
 
