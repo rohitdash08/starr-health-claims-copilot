@@ -29,6 +29,12 @@ def summary(rows):
     gold = [r for r in rows if r["labeled"]]
     valid = [r for r in gold if "seconds" in r]
     n = len(gold)
+    comparisons = {}
+    for row in gold:
+        expected = row.get("expected_decision", "unknown")
+        actual = row.get("decision", "failed")
+        counts = comparisons.setdefault(expected, {})
+        counts[actual] = counts.get(actual, 0) + 1
     times = sorted(r["seconds"] for r in successful)
     return {
         "submitted": len(rows),
@@ -36,6 +42,7 @@ def summary(rows):
         "failed": len(rows) - len(successful),
         "gold_expected": n,
         "gold_valid": len(valid),
+        "expected_to_actual": comparisons,
         "field_matches": {k: sum(k not in r["miss"] for r in valid) for k in FIELDS},
         "micro_f1": 2
         * sum(len(FIELDS) - len(r["miss"]) for r in valid)
@@ -125,6 +132,8 @@ def main():
                     "labeled": cid in gold,
                     "failure": type(exc).__name__,
                 }
+            if cid in gold:
+                row["expected_decision"] = gold[cid]["decision"]
             rows.append(row)
             print(json.dumps(row), flush=True)
             if len(rows) >= 3 and all("failure" in r for r in rows[-3:]):
