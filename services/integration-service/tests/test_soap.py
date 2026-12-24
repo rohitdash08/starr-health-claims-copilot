@@ -1,6 +1,7 @@
 import asyncio
 import time
 import xml.etree.ElementTree as xml
+from collections.abc import Callable
 from unittest.mock import MagicMock
 
 import httpx
@@ -39,7 +40,7 @@ def test_escaped_payload() -> None:
 
 
 def test_session_renew_and_busy() -> None:
-    actions = []
+    actions: list[str] = []
     replies = [
         reply("<LoginResponse><SessionToken>A</SessionToken></LoginResponse>"),
         fault("SESSION_EXPIRED"),
@@ -160,6 +161,15 @@ def test_officer_gate(monkeypatch: pytest.MonkeyPatch) -> None:
                 route, json={**data, "source": "eval"}, headers=headers
             )
             assert invalid.status_code == 422
+            changes: list[dict[str, object]] = [
+                {"decision": "query"},
+                {"payable_amount": 0},
+            ]
+            for change in changes:
+                denied = await client.post(
+                    route, json={**data, **change}, headers=headers
+                )
+                assert denied.status_code == 422
 
     asyncio.run(check())
 
@@ -199,7 +209,22 @@ def test_submission_reuses_durable_request_id(monkeypatch: pytest.MonkeyPatch) -
         return cursor
 
     db.execute.side_effect = execute
-    core.call.side_effect = [CoreError("UNAVAILABLE"), {}, {"ReferenceNumber": "ref"}]
+    replies = iter([CoreError("UNAVAILABLE"), {}, {"ReferenceNumber": "ref"}])
+
+    def send(
+        operation: str,
+        fields: dict[str, str],
+        *,
+        before_send: Callable[[], None] | None = None,
+    ) -> object:
+        if before_send:
+            before_send()
+        result = next(replies)
+        if isinstance(result, CoreError):
+            raise result
+        return result
+
+    core.call.side_effect = send
     with pytest.raises(CoreError):
         submit(core, request)
     submit(core, request)
@@ -215,3 +240,71 @@ def test_submission_reuses_durable_request_id(monkeypatch: pytest.MonkeyPatch) -
     with pytest.raises(HTTPException) as conflict:
         submit(core, request.model_copy(update={"remarks": "edited"}))
     assert conflict.value.status_code == 409
+
+
+def test_login_timeout_and_expiry_during_write() -> None:
+    actions: list[str] = []
+    attempts = []
+    responses = iter(
+        [
+            reply("<LoginResponse><SessionToken>A</SessionToken></LoginResponse>"),
+            fault("SESSION_EXPIRED"),
+            reply("<LoginResponse><SessionToken>B</SessionToken></LoginResponse>"),
+            fault("SYSTEM_BUSY"),
+            reply(
+                "<SubmitClaimDecisionResponse><ReferenceNumber>R</ReferenceNumber></SubmitClaimDecisionResponse>"
+            ),
+        ]
+    )
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        actions.append(request.headers["SOAPAction"])
+        if len(actions) == 1:
+            raise httpx.ConnectTimeout("offline")
+        if actions[-1] == "SubmitClaimDecision":
+            assert (
+                xml.fromstring(request.content).findtext(".//" + NS + "RequestId")
+                == "stable"
+            )
+        return next(responses)
+
+    # Login failure consumes one retry. Verify exhaustion without a fourth attempt.
+    core = Core(httpx.MockTransport(handle))
+    with pytest.raises(CoreError, match="SYSTEM_BUSY"):
+        core.call(
+            "SubmitClaimDecision",
+            {"RequestId": "stable"},
+            before_send=lambda: attempts.append(1),
+        )
+    assert len(attempts) == 2
+    assert actions == [
+        "Login",
+        "Login",
+        "SubmitClaimDecision",
+        "Login",
+        "SubmitClaimDecision",
+    ]
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"Status": "PENDING"},
+        {"Status": "FAILED"},
+        {"ClaimId": "other"},
+        {"Decision": "REJECT"},
+        {"PayableAmount": "10.01"},
+        {"PayableAmount": "NaN"},
+    ],
+)
+def test_unresolved_status(update: dict[str, str]) -> None:
+    core = Core()
+    fields = {"ClaimId": "id", "Decision": "APPROVE", "PayableAmount": "10.00"}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            core,
+            "call",
+            lambda *_: {**fields, "ReferenceNumber": "R", "Status": "OK", **update},
+        )
+        with pytest.raises(CoreError, match="RECONCILIATION_REQUIRED"):
+            core.reconcile(fields, "R")
