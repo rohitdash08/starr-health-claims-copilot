@@ -8,6 +8,7 @@ import {
   stage,
   sources,
   reviewTasks,
+  reviewSummary,
   paise,
   rupees,
 } from "./domain";
@@ -343,6 +344,25 @@ export function Review({
                 ) : (
                   <p>No citations returned.</p>
                 ))}
+              {tab === "History" && a.workflow && (
+                <article>
+                  <b>Automated review · {a.workflow.version}</b>
+                  {reviewSummary(a).map((message) => (
+                    <p key={message}>{message}</p>
+                  ))}
+                  <details>
+                    <summary>Processing steps</summary>
+                    <ol>
+                      {a.workflow.steps.map((step) => (
+                        <li key={step.step}>
+                          {step.step.replaceAll("_", " ")} · +{step.elapsed_ms}{" "}
+                          ms
+                        </li>
+                      ))}
+                    </ol>
+                  </details>
+                </article>
+              )}
               {tab === "History" &&
                 d.audit.map((x, n) => (
                   <article key={n}>
