@@ -25,3 +25,35 @@ jobs:
           for mode in aws benchmark; do
             docker compose --env-file "$RUNNER_TEMP/env" -f compose.yaml -f compose.pilot.yaml -f compose.$mode.yaml config --quiet
           done
+
+  duplicate-ocr:
+    name: Cross-claim OCR and PostgreSQL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      db:
+        image: postgres:17
+        ports: ["127.0.0.1:54917:5432"]
+        env:
+          POSTGRES_DB: claimiq_m4_test
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U postgres -d claimiq_m4_test"
+          --health-interval 5s --health-timeout 4s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test synthetic PNG and JPEG invoice matches
+        working-directory: services/document-service
+        env:
+          M4_TEST_DSN: postgresql://postgres@127.0.0.1:54917/claimiq_m4_test
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
+          python -m pip install uv==0.7.2
+          uv run --locked pytest -q tests/test_duplicates.py
