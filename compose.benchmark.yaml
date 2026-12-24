@@ -1,0 +1,33 @@
+# Test-only overlay. Never combine with the AWS overlay.
+services:
+  claims:
+    environment:
+      ENABLE_EVAL_API: "true"
+      CLAIMIQ_FIXTURE: "1"
+      EVAL_FILE_ORIGIN: http://127.0.0.1:18761
+      EVAL_PUBLIC_BASE: http://127.0.0.1:18080
+      STARR_ENABLE_SUBMIT: "false"
+  integration:
+    environment:
+      STARR_ENABLE_SUBMIT: "false"
+  receiver:
+    environment:
+      CLAIMIQ_FIXTURE: "1"
+      EVAL_FILE_ORIGIN: http://127.0.0.1:18761
+  fixture:
+    image: python:3.12-slim
+    network_mode: service:receiver
+    command: ["python","-m","http.server","18761","--bind","127.0.0.1","--directory","/claims"]
+    volumes:
+      - type: bind
+        source: ${BENCH_CLAIMS:?Set local synthetic claims folder}
+        target: /claims
+        read_only: true
+    read_only: true
+    logging: {driver: none}
+  portal:
+    build: ./frontend
+    ports: ["127.0.0.1:18080:80"]
+    networks: [backend]
+    depends_on: [claims]
+    tmpfs: [/var/cache/nginx]
