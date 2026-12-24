@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import psycopg
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from psycopg.rows import dict_row
@@ -107,6 +107,74 @@ def mount(app: FastAPI) -> None:
             )
         return {"job": str(job)}
 
+    @app.get("/desk/queue", dependencies=auth)
+    def page_queue(
+        q: Annotated[str, Query(max_length=128)] = "",
+        stage: Annotated[int, Query(ge=0, le=4)] = 0,
+        page: Annotated[int, Query(ge=1, le=1000000)] = 1,
+        order: Literal["newest", "oldest", "elapsed"] = "newest",
+        source: Literal["all", "manual", "eval"] = "all",
+    ) -> dict[str, Any]:
+        with psycopg.connect(row_factory=dict_row) as db:
+            row = db.execute(
+                """WITH selected AS (
+              SELECT job,claim_id,status,source,created_at,reviewed_at,
+              assessment->'result'->>'decision' AS decision,
+              round(extract(epoch FROM
+                 coalesce(reviewed_at,now())-created_at)) AS seconds,
+              CASE WHEN reviewed_at IS NOT NULL THEN 3 WHEN status='ready' THEN 1
+                   WHEN status='failed' THEN 4 ELSE 2 END AS bucket
+              FROM app.eval_intake WHERE (%s='all' OR source=%s)
+              AND strpos(lower(claim_id),lower(%s))>0
+            ), page_rows AS (
+              SELECT * FROM selected WHERE %s=0 OR bucket=%s ORDER BY
+              CASE WHEN %s='elapsed' THEN seconds END DESC,
+              CASE WHEN %s='oldest' THEN created_at END ASC,created_at DESC,job
+              LIMIT 12 OFFSET %s
+            )
+            SELECT ARRAY[count(*),count(*) FILTER(WHERE bucket=1),
+             count(*) FILTER(WHERE bucket=2),count(*) FILTER(WHERE bucket=3),
+             count(*) FILTER(WHERE bucket=4)] AS counts,
+             round(avg(seconds) FILTER(WHERE bucket=3)) AS average,
+             coalesce((SELECT jsonb_agg(to_jsonb(p)-'bucket') FROM page_rows p),
+              '[]'::jsonb) AS rows FROM selected""",
+                (
+                    source,
+                    source,
+                    q.strip(),
+                    stage,
+                    stage,
+                    order,
+                    order,
+                    (page - 1) * 12,
+                ),
+            ).fetchone()
+            assert row is not None
+            return row
+
+    @app.get("/desk/{job}/core", dependencies=auth)
+    def core_status(job: UUID) -> dict[str, Any]:
+        with psycopg.connect() as db:
+            row = db.execute(
+                """SELECT claim_id FROM app.eval_intake
+             WHERE job=%s AND source='manual' AND reviewed_at IS NOT NULL""",
+                (job,),
+            ).fetchone()
+        if not row or not os.getenv("STARR_OFFICER_KEY"):
+            raise HTTPException(404)
+        try:
+            reply = httpx.post(
+                service("INTEGRATION") + "/internal/status",
+                json={"claim_id": row[0]},
+                headers={"X-Officer-Key": os.environ["STARR_OFFICER_KEY"]},
+                timeout=6,
+                trust_env=False,
+            )
+            reply.raise_for_status()
+            return dict(reply.json())
+        except (httpx.HTTPError, ValueError):
+            raise HTTPException(503, "Core status unavailable") from None
+
     @app.get("/desk/{job}", dependencies=auth)
     def detail(job: UUID) -> dict[str, Any]:
         with psycopg.connect(row_factory=dict_row) as db:
@@ -189,26 +257,44 @@ def mount(app: FastAPI) -> None:
             if not row or row[1] != actor or row[2]["decision"] == "query":
                 raise HTTPException(403)
             action = row[2]
-            response = httpx.post(
-                service("INTEGRATION") + "/internal/submit",
-                json={
-                    "claim_id": row[0],
-                    "officer": actor,
-                    "source": "manual",
-                    "approved": True,
-                    "decision": action["decision"],
-                    "payable_amount": action["payable_amount"],
-                    "remarks": action["reason"],
-                },
-                headers={"X-Officer-Key": os.environ["STARR_OFFICER_KEY"]},
-                timeout=90,
-                trust_env=False,
-            )
+            existing = db.execute(
+                "SELECT detail FROM app.claim_audit WHERE job=%s "
+                "AND event='core' ORDER BY id LIMIT 1",
+                (job,),
+            ).fetchone()
+            if existing:
+                return dict(existing[0])
+            db.commit()
+            try:
+                response = httpx.post(
+                    service("INTEGRATION") + "/internal/submit",
+                    json={
+                        "claim_id": row[0],
+                        "officer": actor,
+                        "source": "manual",
+                        "approved": True,
+                        "decision": action["decision"],
+                        "payable_amount": action["payable_amount"],
+                        "remarks": action["reason"],
+                    },
+                    headers={"X-Officer-Key": os.environ["STARR_OFFICER_KEY"]},
+                    timeout=90,
+                    trust_env=False,
+                )
+            except httpx.HTTPError:
+                raise HTTPException(502, "Check core status before retrying") from None
             if response.status_code != 200:
                 raise HTTPException(
                     502, "Core response unresolved. Reconcile before retry."
                 )
             result: dict[str, Any] = response.json()
+            db.execute(
+                "SELECT job FROM app.eval_intake WHERE job=%s FOR UPDATE", (job,)
+            )
+            if db.execute(
+                "SELECT 1 FROM app.claim_audit WHERE job=%s AND event='core'", (job,)
+            ).fetchone():
+                return result
             db.execute(
                 """INSERT INTO app.claim_audit(job,actor,event,detail)
                 VALUES (%s,%s,'core',%s)""",

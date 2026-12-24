@@ -76,8 +76,18 @@ def test_desk_auth(monkeypatch: pytest.MonkeyPatch) -> None:
             transport=httpx.ASGITransport(app=create_app()), base_url="http://test"
         ) as client:
             assert (await client.get("/desk")).status_code == 401
+            assert (await client.get("/desk/queue")).status_code == 401
+            assert (await client.get(f"/desk/{uuid4()}/core")).status_code == 401
             client.auth = ("demo", "z" * 30)
             assert (await client.get("/")).status_code == 200
+            for bad in (
+                "page=0",
+                "stage=5",
+                "source=unknown",
+                "order=random",
+                "q=" + "z" * 129,
+            ):
+                assert (await client.get("/desk/queue?" + bad)).status_code == 422
             assert (await client.post("/api/eval/claims")).status_code == 404
             path = f"/desk/{uuid4()}/submit"
             assert (await client.post(path)).status_code == 403
