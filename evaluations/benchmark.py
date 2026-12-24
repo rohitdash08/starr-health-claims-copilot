@@ -24,6 +24,37 @@ def same(a, b):
     return a == b
 
 
+FLAGS = ("duplicate_bill", "impossible_dates", "total_mismatch", "name_age_mismatch")
+
+
+def fraud_metrics(rows):
+    labeled = [r for r in rows if "expected_flags" in r]
+
+    def counts(labels):
+        tp = fp = fn = 0
+        for row in labeled:
+            expected = set(row["expected_flags"]) & labels
+            actual = set(row.get("flags", [])) & labels
+            tp += len(expected & actual)
+            fp += len(actual - expected)
+            fn += len(expected - actual)
+        return {
+            "tp": tp,
+            "fp": fp,
+            "fn": fn,
+            "precision": tp / (tp + fp) if tp + fp else None,
+            "recall": tp / (tp + fn) if tp + fn else None,
+            "f1": 2 * tp / (2 * tp + fp + fn) if tp + fp + fn else None,
+        }
+
+    return {
+        "labeled_claims": len(labeled),
+        "failed_labeled": sum("failure" in r for r in labeled),
+        "micro": counts(set(FLAGS)),
+        "per_flag": {flag: counts({flag}) for flag in FLAGS},
+    }
+
+
 def summary(rows):
     successful = [r for r in rows if "seconds" in r]
     gold = [r for r in rows if r["labeled"]]
@@ -38,6 +69,7 @@ def summary(rows):
     times = sorted(r["seconds"] for r in successful)
     return {
         "submitted": len(rows),
+        "fraud": fraud_metrics(rows),
         "ready_valid": len(successful),
         "failed": len(rows) - len(successful),
         "gold_expected": n,
@@ -80,11 +112,34 @@ def main():
     if len(ids) != args.count or len(gold) != 20 or not set(gold) <= ids:
         raise SystemExit("Index and gold coverage mismatch")
     inconsistent = sorted(
-        cid for cid, record in gold.items()
+        cid
+        for cid, record in gold.items()
         if record["decision"] == "approve"
         and record["total_billed"] != record["payable_amount"]
     )
     print("Gold approvals with a different billed and payable amount:", inconsistent)
+    # An empty list means reviewed and clean. Absence means unlabelled.
+    labels = {
+        cid: r["fraud_flags"]
+        for cid, r in gold.items()
+        if r.get("fraud_flags") is not None
+    }
+    sidecar = args.pack / "fraud_labels.json"
+    if sidecar.exists():
+        manual = load(sidecar.name)
+        if not isinstance(manual, dict) or not set(manual) <= {
+            r["claim_id"] for r in load("claims_index.json")
+        }:
+            raise SystemExit("Invalid fraud label mapping")
+        for cid, flags in manual.items():
+            if cid in labels and flags != labels[cid]:
+                raise SystemExit("Conflicting fraud labels")
+            labels[cid] = flags
+    if any(
+        not isinstance(v, list) or any(f not in FLAGS for f in v)
+        for v in labels.values()
+    ):
+        raise SystemExit("Invalid fraud flag labels")
     rows = []
     with httpx.Client(timeout=30, trust_env=False) as client:
         for item in index:
@@ -140,6 +195,8 @@ def main():
                 }
             if cid in gold:
                 row["expected_decision"] = gold[cid]["decision"]
+            if cid in labels:
+                row["expected_flags"] = labels[cid]
             rows.append(row)
             print(json.dumps(row), flush=True)
             if len(rows) >= 3 and all("failure" in r for r in rows[-3:]):
