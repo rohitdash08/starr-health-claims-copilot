@@ -388,7 +388,7 @@ def assess(data: Submission, terms: Terms | None) -> Record:
         for c in sorted(codes):
             ref: Record = dict(
                 clause=c,
-                quote=terms.quotes[c],
+                quote=terms.quotes.get(c, ""),
                 plan=terms.plan,
                 source=terms.source,
                 version=terms.version,
@@ -489,7 +489,6 @@ def endpoint(data: Submission, x_intake_key: str = Header(default="")) -> Record
                 raise ValueError
         except (httpx.HTTPError, ValidationError, ValueError):
             raise HTTPException(503, "Policy lookup failed") from None
-    output = assess(data, terms)
-    if terms:
-        explain_assessment(output, terms, base, key)
-    return output
+    from .workflow import run_review
+
+    return run_review(data, terms, key)
