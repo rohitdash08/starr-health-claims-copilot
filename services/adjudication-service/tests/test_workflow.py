@@ -96,3 +96,20 @@ def test_concurrent_claims_do_not_share_flags() -> None:
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         assert list(pool.map(run, range(20))) == ["partial", "query"] * 10
+
+
+@pytest.mark.parametrize(
+    "issue",
+    ["verify_invoice_collision", "verify_bill_similarity", "cross_claim_bill_content"],
+)
+def test_bill_investigation_preserves_evidence(issue: str) -> None:
+    data, terms = fixture()
+    data.documents["issues"] = [issue]
+    result = run_review(data, terms, "key")
+    assert result["result"]["decision"] == "query"
+    assert result["result"]["payable_amount"] == 22000
+    if issue.startswith("verify"):
+        assert issue in result["reasons"]
+        assert not result["result"]["fraud_flags"]
+    else:
+        assert result["result"]["fraud_flags"] == ["duplicate_bill"]

@@ -346,6 +346,8 @@ def assess(data: Submission, terms: Terms | None) -> Record:
     raw = set(docs.get("issues", []))
     flags: set[str] = set()
     issues = raw & {
+        "verify_bill_similarity",
+        "verify_invoice_collision",
         "unreadable_page",
         "verify_ocr_amount",
         "verify_diagnosis_code",
@@ -356,7 +358,11 @@ def assess(data: Submission, terms: Terms | None) -> Record:
     }
     bills = [p for p in pages if p["kind"] == "bill"]
     copies = identical_bill_copies(bills)
-    cross_claim = raw & {"cross_claim_bill_pixels", "cross_claim_bill_invoice"}
+    cross_claim = raw & {
+        "cross_claim_bill_pixels",
+        "cross_claim_bill_invoice",
+        "cross_claim_bill_content",
+    }
     repeated = raw & {"repeated_bill_invoice", "repeated_bill_pixels"}
     if cross_claim or (repeated and not copies):
         flags.add("duplicate_bill")
