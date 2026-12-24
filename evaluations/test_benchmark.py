@@ -44,3 +44,21 @@ def test_decision_mismatch_and_failure_are_visible():
     assert summary(rows)["expected_to_actual"] == {
         "approve": {"partial": 1, "failed": 1}
     }
+
+
+def test_fraud_metrics_missing_labels_and_failures():
+    from benchmark import fraud_metrics
+
+    assert fraud_metrics([])["micro"]["f1"] is None
+    report = fraud_metrics(
+        [
+            {"flags": ["duplicate_bill"]},
+            {"expected_flags": [], "flags": ["total_mismatch"]},
+            {"expected_flags": ["duplicate_bill"], "flags": ["duplicate_bill"]},
+            {"expected_flags": ["impossible_dates"], "failure": "timeout"},
+        ]
+    )
+    assert report["labeled_claims"] == 3
+    assert report["failed_labeled"] == 1
+    assert report["micro"] == dict(tp=1, fp=1, fn=1, precision=0.5, recall=0.5, f1=0.5)
+    assert report["per_flag"]["impossible_dates"]["recall"] == 0
