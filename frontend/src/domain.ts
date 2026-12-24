@@ -1,0 +1,150 @@
+export type Row = {
+  job: string;
+  claim_id: string;
+  status: string;
+  source: string;
+  reviewed_at: string | null;
+  decision: string | null;
+  created_at: string;
+  seconds: number | string;
+};
+export type Page = {
+  amount_review?: {
+    line: number;
+    original: string;
+    candidate: string;
+    reads: { text: string; confidence: number }[];
+  };
+  ordinal: number;
+  page: number;
+  kind: string;
+  fields: { field: string; value: unknown; line: number }[];
+  lines: { box: number[]; confidence: number; text: string }[];
+};
+export type Action = {
+  decision: string;
+  payable_amount: number;
+  reason: string;
+};
+export type Detail = Pick<
+  Row,
+  "job" | "claim_id" | "source" | "status" | "reviewed_at"
+> & {
+  can_submit: boolean;
+  audit: {
+    at: string;
+    event: string;
+    actor: string;
+    detail: { after?: Action };
+  }[];
+  assessment: null | {
+    result: {
+      fields: Record<string, string | number | null>;
+      decision: string;
+      payable_amount: number;
+      fraud_flags: string[];
+    };
+    ledger: {
+      label: string;
+      billed: number;
+      payable: number;
+      reason: string;
+      ordinal: number;
+      page: number;
+      line: number;
+    }[];
+    citations: {
+      plan: string;
+      clause: string;
+      page: number;
+      quote: string;
+      explanation?: string;
+    }[];
+    documents: { pages: Page[] };
+    reasons: string[];
+    evidence_notes?: string[];
+  };
+};
+export const stage = (r: Pick<Row, "reviewed_at" | "status">) =>
+  r.reviewed_at
+    ? "Reviewed"
+    : r.status === "ready"
+      ? "Awaiting review"
+      : r.status === "failed"
+        ? "Failed"
+        : "In progress";
+export const rupees = (n: unknown) =>
+  n == null
+    ? "Unavailable"
+    : new Intl.NumberFormat("en-IN", {
+        style: "currency",
+        currency: "INR",
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 2,
+      }).format(Number(n));
+export const paise = (n: number) => Math.round(n * 100);
+export function valid(a: Action, b: number | null) {
+  const n = a.payable_amount;
+  return (
+    !!a.reason.trim() &&
+    Number.isFinite(n) &&
+    n >= 0 &&
+    paise(n) / 100 === n &&
+    n <= (b ?? 0) &&
+    ({
+      approve: n === b && n > 0,
+      partial: n > 0 && n < (b ?? 0),
+      reject: n === 0,
+      query: true,
+    }[a.decision] ??
+      false)
+  );
+}
+export function sources(pages: Page[], field: string, value: unknown) {
+  return pages
+    .flatMap((p) =>
+      p.fields
+        .filter((f) => f.field === field)
+        .map((f) => ({
+          p,
+          f,
+          match:
+            value != null &&
+            f.value != null &&
+            (field === "total_billed"
+              ? Number(f.value) === Number(value)
+              : String(f.value) === String(value)),
+        })),
+    )
+    .sort((a, b) => Number(b.match) - Number(a.match));
+}
+export function checkFiles(files: File[]) {
+  if (!files.length || files.length > 64) throw Error("Choose 1–64 documents.");
+  if (
+    files.some(
+      (f) =>
+        !["application/pdf", "image/jpeg", "image/png"].includes(f.type) ||
+        !f.size ||
+        f.size > 20 * 1024 ** 2,
+    )
+  )
+    throw Error("Use nonempty PDF, JPEG or PNG files up to 20 MiB each.");
+  if (files.reduce((n, f) => n + 4 * Math.ceil(f.size / 3), 0) > 112000000)
+    throw Error("Reduce the upload to under 80 MiB.");
+}
+
+export function reviewTasks(pages: Page[]) {
+  return pages.flatMap((page) => {
+    const check = page.amount_review;
+    if (!check) return [];
+    return [
+      {
+        page,
+        line: check.line,
+        label: "File " + (page.ordinal + 1) + " · p. " + page.page,
+        original: rupees(check.original),
+        candidate: rupees(check.candidate),
+      },
+    ];
+  });
+}
