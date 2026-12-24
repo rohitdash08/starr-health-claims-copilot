@@ -90,3 +90,13 @@ test("duplicate review links only valid invoice source lines", () => {
   assert.equal(links[0].line, 0);
   assert.equal(links[0].page, page);
 });
+
+import { coreAction } from "../src/domain.ts";
+test("core actions require ownership and a recoverable state", () => {
+  for (const state of ["not_sent", "unconfirmed", "attention"]) {
+    assert.ok(coreAction(state, true));
+    assert.equal(coreAction(state, false), null);
+  }
+  for (const state of ["pending", "matched", "unknown", ""])
+    assert.equal(coreAction(state, true), null);
+});

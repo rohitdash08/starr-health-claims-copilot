@@ -556,3 +556,52 @@ pre {
 .inspect b {
   margin-left: 4px;
 }
+.queue-tools {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 12px 20px;
+  background: #f6f9fc;
+  color: #43586d;
+  font-size: 13px;
+}
+.queue-tools label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.queue-tools select {
+  width: auto;
+  margin: 0;
+  font-size: 13px;
+  padding: 8px;
+  border: 1px solid #cedae4;
+  border-radius: 8px;
+  background: white;
+}
+.core-card {
+  background: #f5f8fc;
+  border-left: 4px solid #406799;
+  padding: 16px;
+  margin-top: 16px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.core-card h3 {
+  margin: 8px 0;
+  font-size: 16px;
+}
+.core-card button {
+  margin: 6px 6px 0 0;
+  white-space: normal;
+}
+.core-card[data-state="matched"] {
+  border-color: #007963;
+  background: #effbf7;
+}
+.core-card:is([data-state="attention"], [data-state="unconfirmed"]) {
+  border-color: #b16a0e;
+  background: #fff8e9;
+}

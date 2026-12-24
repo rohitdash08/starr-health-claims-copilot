@@ -36,7 +36,10 @@ export type Detail = Pick<
     at: string;
     event: string;
     actor: string;
-    detail: { after?: Action };
+    detail: {
+      before?: Pick<Action, "decision" | "payable_amount">;
+      after?: Action;
+    };
   }[];
   assessment: null | {
     result: {
@@ -218,4 +221,18 @@ export function invoiceChecks(pages: Page[], reasons: string[]) {
             (i.line + 1),
         })),
     );
+}
+
+export function coreAction(state: string, owner: boolean) {
+  if (!owner) return null;
+  switch (state) {
+    case "not_sent":
+      return "Send to core";
+    case "unconfirmed":
+      return "Recover with same request ID";
+    case "attention":
+      return "Recheck reference";
+    default:
+      return null;
+  }
 }

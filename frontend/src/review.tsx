@@ -2,6 +2,7 @@ import { useEffect, useState, useRef } from "react";
 import { ArrowLeft, ZoomIn, ZoomOut, ScanLine } from "lucide-react";
 import { type Api } from "./api";
 import {
+  coreAction,
   type Detail,
   type Page,
   valid,
@@ -120,6 +121,7 @@ export function Review({
     [idx, i] = useState(0),
     [line, l] = useState(-1),
     [busy, wait] = useState(false),
+    [revision, bump] = useState(0),
     [sent, lock] = useState(false);
   const path = "/" + job;
   useEffect(() => {
@@ -149,11 +151,16 @@ export function Review({
       await api(path + "/" + endpoint, data);
       lock(true);
       set(await api<Detail>(path));
-      t("History");
+      t("Decision");
     } catch (e) {
       lock(true);
-      err((e as Error).message + " Reopen the claim to verify its status.");
+      err(
+        endpoint === "submit"
+          ? "Submission unresolved. Verify the core status below before taking action."
+          : (e as Error).message + " Reopen the claim to verify its status.",
+      );
     } finally {
+      if (endpoint === "submit") bump((n) => n + 1);
       wait(false);
     }
   }
@@ -400,6 +407,18 @@ export function Review({
                       })}{" "}
                       IST
                     </p>
+                    {x.detail.before && x.detail.after && (
+                      <p>
+                        {x.detail.before.decision} ·{" "}
+                        {rupees(x.detail.before.payable_amount)} →{" "}
+                        <strong>
+                          {x.detail.after.decision} ·{" "}
+                          {rupees(x.detail.after.payable_amount)}
+                        </strong>
+                        <br />
+                        {x.detail.after.reason}
+                      </p>
+                    )}
                     <details>
                       <summary>Event details</summary>
                       <pre>{JSON.stringify(x.detail, null, 2)}</pre>
@@ -413,26 +432,21 @@ export function Review({
                       {after?.decision} · {rupees(after?.payable_amount)}
                     </h2>
                     <p>{after?.reason}</p>
-                    {d.can_submit &&
-                      d.source === "manual" &&
-                      review?.actor === user &&
+                    {d.source === "manual" &&
                       after &&
                       after.decision !== "query" &&
-                      !d.audit.some((x) => x.event === "core") && (
-                        <button
-                          disabled={busy}
-                          onClick={() => {
-                            if (
-                              confirm(
-                                "Send this reviewed decision to the SOAP sandbox?",
-                              )
-                            )
-                              void save("submit", {});
-                          }}
-                        >
-                          Send to core
-                        </button>
-                      )}
+                      (d.can_submit ? (
+                        <CoreStatus
+                          key={revision}
+                          api={api}
+                          path={path}
+                          owner={review?.actor === user}
+                          busy={busy}
+                          send={() => void save("submit", {})}
+                        />
+                      ) : (
+                        <p>Core submission disabled for this deployment.</p>
+                      ))}
                   </article>
                 ) : (
                   <form
@@ -559,5 +573,120 @@ export function Review({
       )}
       {!a && error && <p role="alert">{error}</p>}
     </>
+  );
+}
+
+const statuses = {
+  not_sent: "Awaiting submission",
+  unconfirmed: "No reference returned. Check the sandbox before recovery.",
+  pending: "Awaiting verification",
+  attention: "Automatic checks stopped. Review the reference.",
+  matched: "Reference and amount verified",
+};
+type Snapshot = {
+  state: keyof typeof statuses;
+  reference?: string;
+  remote_status?: string;
+  attempts?: number;
+  checks?: number;
+  due_at?: string;
+  history?: { actor: string; checked_at: string; outcome: string }[];
+};
+function ist(value: string) {
+  return (
+    new Date(value).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) +
+    " IST"
+  );
+}
+function CoreStatus({
+  api,
+  path,
+  owner,
+  busy,
+  send,
+}: {
+  api: Api;
+  path: string;
+  owner: boolean;
+  busy: boolean;
+  send: () => void;
+}) {
+  const [info, set] = useState<Snapshot>(),
+    [failed, fail] = useState(false),
+    [tick, reload] = useState(0);
+  useEffect(() => {
+    let active = true,
+      timer: number;
+    async function read() {
+      try {
+        const data = await api<Snapshot>(path + "/core");
+        if (!active) return;
+        set(data);
+        fail(false);
+        if (data.state === "pending") timer = window.setTimeout(read, 15000);
+      } catch {
+        if (active) {
+          set(undefined);
+          fail(true);
+        }
+      }
+    }
+    void read();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [api, path, tick]);
+  const action = coreAction(info?.state ?? "", owner);
+  return (
+    <div className="core-card" data-state={info?.state}>
+      <small>CORE SYSTEM · SOAP</small>
+      <h3 role="status">
+        {failed
+          ? "Status unavailable"
+          : info
+            ? statuses[info.state]
+            : "Checking status…"}
+      </h3>
+      {info?.reference && (
+        <p>
+          Reference <strong>{info.reference}</strong> ·{" "}
+          {info.remote_status || "Unverified"}
+        </p>
+      )}
+      {info?.attempts !== undefined && (
+        <p>
+          {info.attempts} send attempts · {info.checks} checks
+        </p>
+      )}
+      {info?.due_at && <p>Eligible for next check from {ist(info.due_at)}</p>}
+      {info?.history?.map((h, i) => (
+        <p key={i}>
+          {ist(h.checked_at)} · {h.actor} · {h.outcome}
+        </p>
+      ))}
+      {!owner && <p>Only the reviewing officer can take action.</p>}
+      {action && (
+        <button
+          disabled={busy}
+          onClick={() => {
+            if (confirm(action + " in the SOAP sandbox?")) send();
+          }}
+        >
+          {action}
+        </button>
+      )}
+      <button
+        className="ghost"
+        disabled={busy}
+        onClick={() => {
+          set(undefined);
+          fail(false);
+          reload(tick + 1);
+        }}
+      >
+        Refresh status
+      </button>
+    </div>
   );
 }
