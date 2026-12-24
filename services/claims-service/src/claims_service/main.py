@@ -18,5 +18,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .intake import install
 
     install(app)
+    from .desk import mount
+
+    mount(app)
 
     return app
