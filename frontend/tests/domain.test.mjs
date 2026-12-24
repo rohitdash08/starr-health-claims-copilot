@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkFiles, valid, stage, sources, paise } from "../src/domain.ts";
+import {
+  checkFiles,
+  reviewSummary,
+  valid,
+  stage,
+  sources,
+  paise,
+} from "../src/domain.ts";
 test("review supersedes recommendation", () =>
   assert.equal(stage({ reviewed_at: "today", status: "ready" }), "Reviewed"));
 test("money calculation preserves paise", () =>
@@ -55,3 +62,15 @@ test("conflicting amount opens the exact file, page and line", () => {
 });
 test("no provisional banner for ordinary bills", () =>
   assert.deepEqual(reviewTasks([{}]), []));
+
+test("older claims do not display invented checks", () =>
+  assert.deepEqual(reviewSummary({}), []));
+test("review distinguishes withheld explanations from approvals", () => {
+  const result = reviewSummary({
+    workflow: { outcome: "review", corrections: 1 },
+    reasoning: { state: "citation_mismatch" },
+  });
+  assert.match(result[0], /Resolve/);
+  assert.match(result[1], /Original evidence retained/);
+  assert.match(result[2], /withheld/);
+});

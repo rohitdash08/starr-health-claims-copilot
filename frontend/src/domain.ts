@@ -63,6 +63,13 @@ export type Detail = Pick<
     documents: { pages: Page[] };
     reasons: string[];
     evidence_notes?: string[];
+    workflow?: {
+      version: string;
+      steps: { step: string; elapsed_ms: number }[];
+      corrections: number;
+      outcome: "review" | "checked";
+    };
+    reasoning?: { state: string; clause?: string };
   };
 };
 export const stage = (r: Pick<Row, "reviewed_at" | "status">) =>
@@ -147,4 +154,32 @@ export function reviewTasks(pages: Page[]) {
       },
     ];
   });
+}
+
+export function reviewSummary(a: NonNullable<Detail["assessment"]>) {
+  if (!a.workflow) return [];
+  const messages = [
+    a.workflow.outcome === "review"
+      ? "Resolve flagged evidence before deciding."
+      : "Automated checks passed. Officer decision required.",
+  ];
+  if (a.workflow.corrections)
+    messages.push(
+      "A numbered name matched another document and the policy member. Original evidence retained.",
+    );
+  if (a.reasoning?.state === "explained")
+    messages.push(
+      "See Policy for the explanation of clause " + a.reasoning.clause + ".",
+    );
+  else if (a.reasoning?.state === "citation_mismatch")
+    messages.push(
+      "The model citation did not match the policy. The explanation was withheld.",
+    );
+  else if (a.reasoning?.state === "unavailable")
+    messages.push(
+      "Model explanation unavailable. Check the cited policy text.",
+    );
+  else if (a.reasoning?.state === "disabled")
+    messages.push("Model explanations disabled.");
+  return messages;
 }
