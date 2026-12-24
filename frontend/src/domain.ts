@@ -9,6 +9,7 @@ export type Row = {
   seconds: number | string;
 };
 export type Page = {
+  invoices?: { number: string; line: number }[];
   amount_review?: {
     line: number;
     original: string;
@@ -182,4 +183,39 @@ export function reviewSummary(a: NonNullable<Detail["assessment"]>) {
   else if (a.reasoning?.state === "disabled")
     messages.push("Model explanations disabled.");
   return messages;
+}
+
+export function invoiceChecks(pages: Page[], reasons: string[]) {
+  if (
+    !reasons.some((code) =>
+      [
+        "verify_invoice_collision",
+        "duplicate_bill",
+        "verify_bill_similarity",
+      ].includes(code),
+    )
+  )
+    return [];
+  return pages
+    .filter((p) => p.kind === "bill")
+    .flatMap((page) =>
+      (page.invoices ?? [])
+        .filter(
+          (i) =>
+            Number.isInteger(i.line) &&
+            i.line >= 0 &&
+            i.line < page.lines.length,
+        )
+        .map((i) => ({
+          page,
+          line: i.line,
+          label:
+            "Check invoice · File " +
+            (page.ordinal + 1) +
+            " · p. " +
+            page.page +
+            " · line " +
+            (i.line + 1),
+        })),
+    );
 }
