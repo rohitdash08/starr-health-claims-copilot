@@ -1,0 +1,139 @@
+"""Sequential synthetic test via the real portal. No officer actions or SOAP writes."""
+
+import argparse
+import json
+import math
+from pathlib import Path
+from urllib.parse import quote
+
+import httpx
+from check_ready import evaluate
+
+FIELDS = (
+    "patient_name",
+    "diagnosis",
+    "total_billed",
+    "admission_date",
+    "discharge_date",
+)
+
+
+def same(a, b):
+    if isinstance(a, str) and isinstance(b, str):
+        return " ".join(a.casefold().split()) == " ".join(b.casefold().split())
+    return a == b
+
+
+def summary(rows):
+    successful = [r for r in rows if "seconds" in r]
+    gold = [r for r in rows if r["labeled"]]
+    valid = [r for r in gold if "seconds" in r]
+    n = len(gold)
+    times = sorted(r["seconds"] for r in successful)
+    return {
+        "submitted": len(rows),
+        "ready_valid": len(successful),
+        "failed": len(rows) - len(successful),
+        "gold_expected": n,
+        "gold_valid": len(valid),
+        "field_matches": {k: sum(k not in r["miss"] for r in valid) for k in FIELDS},
+        "micro_f1": 2
+        * sum(len(FIELDS) - len(r["miss"]) for r in valid)
+        / (len(FIELDS) * (n + len(valid)))
+        if n
+        else None,
+        "decision_accuracy_including_failures": sum(r["match"] for r in valid) / n
+        if n
+        else None,
+        "mae_inr_valid_only": sum(r["error_inr"] for r in valid) / len(valid)
+        if valid
+        else None,
+        "max_error_inr": max((r["error_inr"] for r in valid), default=None),
+        "latency_seconds": {
+            str(q): times[math.ceil(q * len(times) / 100) - 1] for q in (50, 95, 99)
+        }
+        if times
+        else {},
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("pack", type=Path)
+    parser.add_argument("--count", type=int, choices=[20, 60], required=True)
+    parser.add_argument("--network", choices=["true", "false"], required=True)
+    args = parser.parse_args()
+
+    def load(name):
+        return json.loads((args.pack / name).read_text(encoding="utf-8-sig"))
+
+    gold = {r["claim_id"]: r for r in load("gold_set_20.json")}
+    index = load("claims_index.json")[: args.count]
+    ids = {r["claim_id"] for r in index}
+    if len(ids) != args.count or len(gold) != 20 or not set(gold) <= ids:
+        raise SystemExit("Index and gold coverage mismatch")
+    rows = []
+    with httpx.Client(timeout=30, trust_env=False) as client:
+        for item in index:
+            cid = item["claim_id"]
+            names = item["files"]
+            if not names or any(
+                Path(s).name != s or s in ("..", ".", "") or "/" in s or chr(92) in s
+                for s in [cid, *names]
+            ):
+                raise SystemExit("Unexpected path in pack")
+            body = {
+                "claim_id": cid,
+                "policy_number": item["policy_number"],
+                "network": args.network == "true",
+                "files": [
+                    "http://127.0.0.1:18761/"
+                    + quote(cid, safe="")
+                    + "/"
+                    + quote(f, safe="")
+                    for f in names
+                ],
+            }
+            row = {"claim": cid, "labeled": cid in gold}
+            try:
+                result, t = evaluate(client, "http://127.0.0.1:18080", body)
+                row.update(
+                    seconds=round(t, 2),
+                    decision=result["decision"],
+                    flags=result["fraud_flags"],
+                )
+                if cid in gold:
+                    ref = gold[cid]
+                    row.update(
+                        match=result["decision"] == ref["decision"],
+                        error_inr=round(
+                            abs(result["payable_amount"] - ref["payable_amount"]), 2
+                        ),
+                        miss=[
+                            k for k in FIELDS if not same(result["fields"][k], ref[k])
+                        ],
+                    )
+            except (
+                httpx.HTTPError,
+                ValueError,
+                TimeoutError,
+                KeyError,
+                TypeError,
+            ) as exc:
+                row = {
+                    "claim": cid,
+                    "labeled": cid in gold,
+                    "failure": type(exc).__name__,
+                }
+            rows.append(row)
+            print(json.dumps(row), flush=True)
+            if len(rows) >= 3 and all("failure" in r for r in rows[-3:]):
+                break
+    report = summary(rows)
+    print(json.dumps(report, indent=2))
+    if report["failed"] or len(rows) != args.count:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()
