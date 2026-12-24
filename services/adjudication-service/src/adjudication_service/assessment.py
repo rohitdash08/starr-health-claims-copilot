@@ -76,6 +76,7 @@ def resolve(
 ) -> Record:
     fields: Record = {}
     found: dict[str, list[str]] = {}
+    name_sources: list[str] = []
     for kind in ("discharge", "bill", "id", "other", "prescription"):
         for page in pages:
             if page["kind"] != kind:
@@ -92,6 +93,8 @@ def resolve(
                 if name == "diagnosis":
                     text = diagnosis_label(text)
                 if text:
+                    if name == "patient_name":
+                        name_sources.append(kind)
                     found.setdefault(name, []).append(text)
     for name in (
         "patient_name",
@@ -112,6 +115,17 @@ def resolve(
         candidate = re.sub(r"^\d{1,2}\s+", "", names_seen[0]).strip(" ,:;|")
         if candidate and candidate in names_seen[1:]:
             fields["patient_name"] = candidate
+            # Ignore a row number only with independent document and core agreement.
+            if (
+                re.match(r"^\d{1,2}\s+", names_seen[0])
+                and len(candidate.split()) >= 2
+                and clean(str(policy.get("MemberName") or "")) == clean(candidate)
+                and any(
+                    kind != name_sources[0] and value == candidate
+                    for kind, value in zip(name_sources, names_seen, strict=True)
+                )
+            ):
+                names_seen[0] = candidate
     total = amount(fields["total_billed"])
     if not total:
         issues.add("verify_total")
@@ -426,7 +440,7 @@ def explain_assessment(output: Record, terms: Terms, base: str, key: str) -> Non
             f"{base}/internal/wording/{terms.plan}",
             params={"clause": code},
             headers={"X-Intake-Key": key},
-            timeout=13,
+            timeout=httpx.Timeout(105, connect=5),
             trust_env=False,
         )
         response.raise_for_status()
