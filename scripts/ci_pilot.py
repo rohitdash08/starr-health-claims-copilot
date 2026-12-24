@@ -21,13 +21,17 @@ ImageDraw.Draw(image).multiline_text(
 buf = io.BytesIO()
 image.save(buf, "PNG")
 with httpx.Client(base_url="http://claims:8002", timeout=20, trust_env=False) as c:
-    for _ in range(60):
-        try:
-            if c.get("/health/ready").status_code == 200:
-                break
-        except httpx.HTTPError:
-            pass
-        time.sleep(1)
+    for url in ("http://claims:8002", "http://document:8003"):
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            try:
+                if c.get(url + "/health/ready", timeout=3).status_code == 200:
+                    break
+            except httpx.TransportError:
+                pass
+            time.sleep(1)
+        else:
+            raise RuntimeError(f"Readiness timeout for {url}")
     assert c.get("/desk").status_code == 401
     c.auth = ("demo", os.environ["CI_OFFICER_PASSWORD"])
     c.headers["X-ClaimIQ"] = "desk"
