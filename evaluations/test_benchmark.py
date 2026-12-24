@@ -25,3 +25,22 @@ def test_no_false_success():
     assert summary([])["decision_accuracy_including_failures"] is None
     assert same("  Test  Name", "test name")
     assert not same(100, 101)
+
+
+def test_decision_mismatch_and_failure_are_visible():
+    rows = [
+        dict(
+            labeled=True,
+            expected_decision="approve",
+            decision="partial",
+            seconds=1,
+            miss=[],
+            match=False,
+            error_inr=0,
+        ),
+        dict(labeled=True, expected_decision="approve", failure="TimeoutError"),
+        dict(labeled=False, decision="query", seconds=1),
+    ]
+    assert summary(rows)["expected_to_actual"] == {
+        "approve": {"partial": 1, "failed": 1}
+    }
