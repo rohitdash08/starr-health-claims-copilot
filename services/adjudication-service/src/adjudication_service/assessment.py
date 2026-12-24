@@ -1,0 +1,481 @@
+"""Produce a provisional recommendation. This service never submits a claim."""
+
+import os
+import re
+import secrets
+from datetime import date
+from decimal import ROUND_HALF_UP
+from decimal import Decimal as D
+from difflib import SequenceMatcher
+from typing import Any, Literal
+
+import httpx
+from fastapi import APIRouter, Header, HTTPException
+from pydantic import BaseModel, Field, StrictBool, ValidationError
+
+router = APIRouter()
+Record = dict[str, Any]
+ZERO = D(0)
+PENNY = D("0.01")
+
+
+class Submission(BaseModel):
+    documents: Record
+    policy: Record
+    network: StrictBool
+
+
+class Terms(BaseModel):
+    plan: str
+    version: str
+    source: str
+    page: int
+    unit: Literal["INR", "percent"]
+    normal: int = Field(gt=0)
+    icu: int = Field(gt=0)
+    copay: int = Field(ge=0, le=100)
+    age: int
+    cataract: int = Field(gt=0)
+    quotes: dict[str, str]
+    explanation: str = ""
+    model: str | None = None
+    model_enabled: bool = False
+
+
+def as_date(value: object) -> date | None:
+    try:
+        return date.fromisoformat(str(value))
+    except ValueError:
+        return None
+
+
+def amount(value: object) -> D:
+    text = str(value).strip().replace(",", "")
+    return D(text) if re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,2})?", text) else ZERO
+
+
+def years(start: date, end: date) -> int:
+    return end.year - start.year - int((end.month, end.day) < (start.month, start.day))
+
+
+def clean(text: str) -> str:
+    return " ".join(re.findall(r"\w+", text.casefold()))
+
+
+def diagnosis_label(text: str) -> str:
+    """Separate a terminal ICD-like code from its description. Keep raw evidence."""
+    match = re.fullmatch(
+        r"(.+?)\s+\([A-Za-z$][0-9OIQ][0-9](?:\.[A-Za-z0-9]{1,4})?\)(?:\s+[=|i])?",
+        text,
+    )
+    return match[1].strip() if match else text
+
+
+def resolve(
+    pages: list[Record], policy: Record, issues: set[str], flags: set[str]
+) -> Record:
+    fields: Record = {}
+    found: dict[str, list[str]] = {}
+    for kind in ("discharge", "bill", "id", "other", "prescription"):
+        for page in pages:
+            if page["kind"] != kind:
+                continue
+            for f in page["fields"]:
+                name = f["field"]
+                text = str(f["value"]).strip(" |;:")
+                if name in ("patient_name", "age") and kind not in (
+                    "discharge",
+                    "bill",
+                    "id",
+                ):
+                    continue
+                if name == "diagnosis":
+                    text = diagnosis_label(text)
+                if text:
+                    found.setdefault(name, []).append(text)
+    for name in (
+        "patient_name",
+        "admission_date",
+        "discharge_date",
+        "diagnosis",
+        "total_billed",
+    ):
+        options = found.get(name, [])
+        if not options:
+            issues.add("missing_" + name)
+        elif len(set(options)) > 1 and name != "patient_name":
+            issues.add("conflicting_" + name)
+        fields[name] = options[0] if options else None
+    # Only select a less noisy name when another document corroborates it.
+    names_seen = found.get("patient_name", [])
+    if names_seen:
+        candidate = re.sub(r"^\d{1,2}\s+", "", names_seen[0]).strip(" ,:;|")
+        if candidate and candidate in names_seen[1:]:
+            fields["patient_name"] = candidate
+    total = amount(fields["total_billed"])
+    if not total:
+        issues.add("verify_total")
+    fields["total_billed"] = float(total) if total else None
+    start = as_date(fields["admission_date"])
+    end = as_date(fields["discharge_date"])
+    if not start or not end:
+        issues.add("verify_dates")
+    elif end < start:
+        flags.add("impossible_dates")
+    elif end == start:
+        issues.add("verify_day_care")
+    names = found.get("patient_name", [])
+    member = policy.get("MemberName")
+    if member:
+        names.append(str(member))
+    if names:
+        for name in names:
+            similarity = SequenceMatcher(None, clean(name), clean(names[0])).ratio()
+            if similarity < 0.8:
+                flags.add("name_age_mismatch")
+            elif similarity < 1:
+                issues.add("verify_spelling")
+    ages = [int(n) for n in found.get("age", []) if re.fullmatch("[0-9]{1,3}", n)]
+    dob = as_date(policy.get("DateOfBirth"))
+    if start and dob:
+        ages.append(years(dob, start))
+    if ages and max(ages) - min(ages) > 1:
+        flags.add("name_age_mismatch")
+    return fields
+
+
+def eligibility(
+    start: date | None, diagnosis: str, policy: Record, issues: set[str]
+) -> str:
+    first = as_date(policy.get("FirstPolicyStartDate"))
+    if not first or not start or not diagnosis:
+        issues.add("verify_eligibility")
+        return ""
+    if start < first:
+        issues.add("verify_coverage_dates")
+        return ""
+    if (start - first).days < 30 and "accident" not in diagnosis:
+        return "3.1"
+    if years(first, start) < 2 and re.search(
+        r"cataract|inguinal hernia|knee replacement|hysterectomy|kidney stones?",
+        diagnosis,
+    ):
+        return "3.2"
+    if re.search(
+        "cosmetic treatment|self inflicted injury|treatment outside india", diagnosis
+    ):
+        return "5.2"
+    return ""
+
+
+def room_ratio(bill: Record, terms: Terms, si: D, nights: int, issues: set[str]) -> D:
+    rooms = [
+        i for i in bill["items"] if re.search(r"\b(room|icu)\b", clean(i["label"]))
+    ]
+    if not rooms:
+        issues.add("verify_room")
+        return D(1)
+    if len(rooms) > 1:
+        issues.add("mixed_room_rates")
+        return D(1)
+    header = " ".join(
+        row["text"]
+        for row in bill["lines"]
+        if re.search(r"\broom\s*:|/day", row["text"], re.I)
+    )
+    rate = (
+        terms.icu if "icu" in clean(header + " " + rooms[0]["label"]) else terms.normal
+    )
+    limit = D(rate) if terms.unit == "INR" else D(rate) * si / 100
+    match = re.search(r"[x×]\s*(\d{1,3})\b", header, re.I)
+    days = int(match[1]) if match else nights
+    if days != nights:
+        issues.add("verify_room_days")
+    charged = amount(rooms[0]["amount"])
+    if days <= 0 or not charged:
+        issues.add("verify_room_rate")
+        return D(1)
+    return min(D(1), limit * days / charged)
+
+
+def classify(label: str, issues: set[str]) -> str:
+    if re.search(
+        r"admission kit|toiletr|attendant|documentation|gloves?|telephone|cosmetic",
+        label,
+    ):
+        return "5.1"
+    if re.search(r"\b(room|icu)\b", label):
+        return "4.1"
+    if re.search(r"nursing|doctor|surgeon|anaesthetist|anesthetist|\bot\b", label):
+        return "4.2"
+    if not re.search("pharmacy|medicin|implant|consumable|diagnostic", label):
+        issues.add("unclassified_item")
+    return "2.1"
+
+
+def calculate(
+    bill: Record,
+    fields: Record,
+    policy: Record,
+    terms: Terms | None,
+    issues: set[str],
+    flags: set[str],
+) -> tuple[D, list[Record]]:
+    start = as_date(fields["admission_date"])
+    end = as_date(fields["discharge_date"])
+    diagnosis = clean(str(fields.get("diagnosis") or ""))
+    si = amount(policy.get("SumInsured"))
+    if not terms or not si:
+        issues.add("policy_unavailable")
+    waiting = eligibility(start, diagnosis, policy, issues)
+    ratio = (
+        room_ratio(bill, terms, si, (end - start).days if start and end else 0, issues)
+        if terms
+        else ZERO
+    )
+    items = bill["items"]
+    total = amount(fields["total_billed"])
+    billed = sum((amount(i["amount"]) for i in items), ZERO)
+    if not items or bill.get("reconciliation") == "unknown":
+        issues.add("incomplete_bill")
+    elif total and total != billed:
+        flags.add("total_mismatch")
+    lines = []
+    for item in items:
+        charge = amount(item["amount"])
+        if charge <= 0:
+            issues.add("check_line_amount")
+        code = waiting or classify(clean(item["label"]), issues)
+        value = charge
+        if code in ("4.1", "4.2"):
+            value *= ratio
+        if waiting or code == "5.1" or not terms:
+            value = ZERO
+        lines.append(
+            {
+                "label": item["label"],
+                "billed": float(charge),
+                "eligible": value,
+                "ordinal": bill.get("ordinal"),
+                "page": bill.get("page"),
+                "line": item["line"],
+                "clauses": [code],
+            }
+        )
+    subtotal = sum((i["eligible"] for i in lines), ZERO)
+    target = subtotal
+    extra = []
+    if terms and "cataract" in diagnosis:
+        if re.search("bilateral|both eyes", diagnosis):
+            issues.add("verify_eye_count")
+        if target > terms.cataract:
+            target = D(terms.cataract)
+            extra.append("4.3")
+    if terms and terms.copay:
+        dob = as_date(policy.get("DateOfBirth"))
+        age = years(dob, start) if dob and start else None
+        if terms.age and (age is None or not 0 <= age <= 125):
+            issues.add("verify_copay_age")
+        elif not terms.age or (age is not None and age >= terms.age):
+            target *= D(100 - terms.copay) / 100
+            extra.append("6.1")
+    if target > si:
+        target = si
+        extra.append("1.3")
+    if total and target > total:
+        issues.add("check_bill_ceiling")
+        target = total
+    # Allocate shared deductions cumulatively so rounded amounts reconcile exactly.
+    target = target.quantize(PENNY, ROUND_HALF_UP)
+    running = previous = ZERO
+    for row in lines:
+        eligible = row.pop("eligible")
+        running += eligible
+        cumulative = (
+            (running * target / subtotal).quantize(PENNY, ROUND_HALF_UP)
+            if subtotal
+            else ZERO
+        )
+        row["payable"] = float(cumulative - previous)
+        row["pre_cap"] = float(eligible.quantize(PENNY, ROUND_HALF_UP))
+        if eligible:
+            row["clauses"].extend(extra)
+        row["reason"] = (
+            "; ".join(terms.quotes.get(c, c) for c in row["clauses"])
+            if terms
+            else "Policy unavailable"
+        )
+        previous = cumulative
+    return target, lines
+
+
+def identical_bill_copies(bills: list[Record]) -> bool:
+    """Only collapse pixel-identical evidence with identical extraction in one job."""
+    if len(bills) < 2:
+        return False
+    first = bills[0]
+    digest = first.get("digest")
+    if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+        return False
+    if not first.get("items") or not first.get("fields"):
+        return False
+
+    def evidence(page: Record) -> Record:
+        return {k: v for k, v in page.items() if k not in {"ordinal", "page"}}
+
+    return all(evidence(page) == evidence(first) for page in bills[1:])
+
+
+def assess(data: Submission, terms: Terms | None) -> Record:
+    docs = data.documents
+    pages = docs["pages"]
+    raw = set(docs.get("issues", []))
+    flags: set[str] = set()
+    issues = raw & {
+        "unreadable_page",
+        "verify_ocr_amount",
+        "verify_diagnosis_code",
+        "conflict_discharge_date",
+        "conflict_admission_date",
+        "conflict_total_billed",
+        "missing_fields",
+    }
+    bills = [p for p in pages if p["kind"] == "bill"]
+    copies = identical_bill_copies(bills)
+    cross_claim = raw & {"cross_claim_bill_pixels", "cross_claim_bill_invoice"}
+    repeated = raw & {"repeated_bill_invoice", "repeated_bill_pixels"}
+    if cross_claim or (repeated and not copies):
+        flags.add("duplicate_bill")
+    if "check_dates" in raw:
+        flags.add("impossible_dates")
+    fields = resolve(pages, data.policy, issues, flags)
+    if len(bills) != 1 and not copies:
+        issues.add("verify_bill_count")
+    if not any(p["kind"] == "discharge" for p in pages):
+        issues.add("missing_discharge_summary")
+    payable = ZERO
+    ledger: list[Record] = []
+    if bills:
+        payable, ledger = calculate(bills[0], fields, data.policy, terms, issues, flags)
+    decision = "approve"
+    if issues or flags:
+        decision = "query"
+    elif not payable:
+        decision = "reject"
+    elif payable < amount(fields["total_billed"]):
+        decision = "partial"
+    codes = {c for row in ledger for c in row["clauses"]}
+    if flags:
+        codes.add("7.4")
+    if "verify_day_care" in issues:
+        codes.add("1.1")
+    citations = []
+    if terms:
+        for c in sorted(codes):
+            ref: Record = dict(
+                clause=c,
+                quote=terms.quotes[c],
+                plan=terms.plan,
+                source=terms.source,
+                version=terms.version,
+                page=terms.page,
+            )
+            if c == "6.1" and terms.explanation:
+                ref.update(explanation=terms.explanation, model=terms.model)
+            citations.append(ref)
+    return dict(
+        result=dict(
+            fields=fields,
+            decision=decision,
+            payable_amount=float(payable),
+            fraud_flags=sorted(flags),
+        ),
+        ledger=ledger,
+        citations=citations,
+        reasons=sorted(issues | flags),
+        evidence_notes=["identical_bill_copies_counted_once"] if copies else [],
+    )
+
+
+def explain_assessment(output: Record, terms: Terms, base: str, key: str) -> None:
+    """Select one applicable policy tool call. Never send claim data or modify rules."""
+    refs = {ref["clause"]: ref for ref in output["citations"]}
+    order = (
+        "6.1",
+        "3.1",
+        "3.2",
+        "5.2",
+        "4.3",
+        "4.2",
+        "4.1",
+        "5.1",
+        "2.1",
+        "1.1",
+        "1.3",
+    )
+    code = next((c for c in order if c in refs), None)
+    if not terms.model_enabled or code is None:
+        output["reasoning"] = {
+            "state": "disabled" if not terms.model_enabled else "no_clause"
+        }
+        return
+    trace = {"state": "unavailable", "clause": code}
+    output["reasoning"] = trace
+    try:
+        response = httpx.get(
+            f"{base}/internal/wording/{terms.plan}",
+            params={"clause": code},
+            headers={"X-Intake-Key": key},
+            timeout=13,
+            trust_env=False,
+        )
+        response.raise_for_status()
+        record = response.json()
+        if not isinstance(record, dict):
+            return
+        interpreted = Terms.model_validate(record)
+    except (httpx.HTTPError, ValueError, TypeError):
+        return
+    if not interpreted.explanation.strip() or not interpreted.model:
+        return
+    if (
+        record.get("explanation_clause") != code
+        or interpreted.plan != terms.plan
+        or interpreted.version != terms.version
+        or interpreted.source != terms.source
+        or interpreted.page != terms.page
+        or interpreted.quotes.get(code) != refs[code]["quote"]
+    ):
+        trace["state"] = "citation_mismatch"
+        return
+    refs[code].update(explanation=interpreted.explanation, model=interpreted.model)
+    trace["state"] = "explained"
+
+
+@router.post("/internal/assess", include_in_schema=False)
+def endpoint(data: Submission, x_intake_key: str = Header(default="")) -> Record:
+    key = os.getenv("INTAKE_KEY")
+    if not key or not secrets.compare_digest(key.encode(), x_intake_key.encode()):
+        raise HTTPException(404)
+    plan = data.policy.get("Plan")
+    terms = None
+    if plan in ("SMART", "SENIOR", "FAMILY"):
+        base = os.getenv("POLICY_INTERNAL_BASE", "http://127.0.0.1:8004").rstrip("/")
+        try:
+            response = httpx.get(
+                f"{base}/internal/wording/{plan}",
+                params={"clause": "none"},
+                headers={"X-Intake-Key": key},
+                trust_env=False,
+                timeout=15,
+            )
+            response.raise_for_status()
+            terms = Terms.model_validate(response.json())
+            if terms.plan != plan:
+                raise ValueError
+        except (httpx.HTTPError, ValidationError, ValueError):
+            raise HTTPException(503, "Policy lookup failed") from None
+    output = assess(data, terms)
+    if terms:
+        explain_assessment(output, terms, base, key)
+    return output

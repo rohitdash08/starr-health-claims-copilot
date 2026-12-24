@@ -1,0 +1,290 @@
+from decimal import Decimal
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from adjudication_service.assessment import Submission, Terms, assess
+from adjudication_service.main import create_app
+
+
+def fixture() -> tuple[Submission, Terms]:
+    terms = Terms(
+        plan="SMART",
+        version="test",
+        source="smart.pdf",
+        page=1,
+        unit="percent",
+        normal=1,
+        icu=2,
+        cataract=40000,
+        copay=10,
+        age=61,
+        quotes={
+            c: "verified text"
+            for c in "1.1 1.3 2.1 3.1 3.2 4.1 4.2 4.3 5.1 5.2 6.1 7.4".split()
+        },
+    )
+    policy = dict(
+        Plan="SMART",
+        MemberName="Test Person",
+        DateOfBirth="1965-01-02",
+        SumInsured=500000,
+        FirstPolicyStartDate="2023-01-01",
+    )
+    items = [
+        {"label": name, "amount": amount, "line": i}
+        for i, (name, amount) in enumerate(
+            [
+                ("Room rent", 14000),
+                ("Nursing charges", 7000),
+                ("Diagnostics", 7000),
+                ("Gloves", 100),
+            ]
+        )
+    ]
+    bill = dict(
+        kind="bill",
+        lines=[{"text": "Room: Single x 2"}],
+        fields=[{"field": "total_billed", "value": "28100"}],
+        items=items,
+        reconciliation="balanced",
+    )
+    summary = dict(
+        kind="discharge",
+        fields=[
+            {"field": "admission_date", "value": "2026-01-01"},
+            {"field": "discharge_date", "value": "2026-01-03"},
+            {"field": "diagnosis", "value": "Pneumonia"},
+            {"field": "patient_name", "value": "Test Person"},
+        ],
+    )
+    return Submission(
+        policy=policy, network=True, documents={"pages": [bill, summary]}
+    ), terms
+
+
+def test_room() -> None:
+    data, terms = fixture()
+    result = assess(data, terms)
+    assert result["result"]["payable_amount"] == 22000
+    assert [r["payable"] for r in result["ledger"]] == [10000, 5000, 7000, 0]
+    assert result["result"]["decision"] == "partial"
+    assert {c["clause"] for c in result["citations"]} == {"2.1", "4.1", "4.2", "5.1"}
+
+
+def test_copay_and_sublimit() -> None:
+    data, terms = fixture()
+    data.policy["DateOfBirth"] = "1965-01-01"
+    data.documents["pages"][1]["fields"][2]["value"] = "Cataract"
+    terms.cataract = 15000
+    result = assess(data, terms)
+    assert result["result"]["payable_amount"] == 13500
+    assert sum(Decimal(str(r["payable"])) for r in result["ledger"]) == 13500
+    assert result["ledger"][0]["clauses"] == ["4.1", "4.3", "6.1"]
+
+
+@pytest.mark.parametrize(
+    ("first", "diagnosis", "expected"),
+    [
+        ("2025-12-03", "Pneumonia", "reject"),
+        ("2025-12-02", "Pneumonia", "partial"),
+        ("2025-12-03", "Accident", "partial"),
+        ("2024-01-02", "Cataract", "reject"),
+        ("2024-01-01", "Cataract", "partial"),
+    ],
+)
+def test_boundary(first: str, diagnosis: str, expected: str) -> None:
+    data, terms = fixture()
+    data.policy["FirstPolicyStartDate"] = first
+    data.documents["pages"][1]["fields"][2]["value"] = diagnosis
+    assert assess(data, terms)["result"]["decision"] == expected
+
+
+def test_conflicts_before_reject() -> None:
+    data, terms = fixture()
+    data.policy["FirstPolicyStartDate"] = "2025-12-31"
+    data.documents["issues"] = ["cross_claim_bill_invoice"]
+    data.documents["pages"][0]["fields"][0]["value"] = "38100"
+    data.documents["pages"][1]["fields"][1]["value"] = "2025-12-31"
+    data.documents["pages"][1]["fields"].append({"field": "age", "value": "23"})
+    result = assess(data, terms)["result"]
+    assert result["decision"] == "query"
+    assert result["fraud_flags"] == [
+        "duplicate_bill",
+        "impossible_dates",
+        "name_age_mismatch",
+        "total_mismatch",
+    ]
+
+
+def test_approval() -> None:
+    data, terms = fixture()
+    bill = data.documents["pages"][0]
+    bill["items"].pop()
+    bill["fields"][0]["value"] = "28000"
+    terms.normal = 2
+    assert assess(data, terms)["result"]["decision"] == "approve"
+
+
+def test_http(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = TestClient(create_app())
+    data, terms = fixture()
+    monkeypatch.setenv("INTAKE_KEY", "test")
+
+    def mock(url: str, **kwargs: Any) -> httpx.Response:
+        assert url.endswith("/internal/wording/SMART")
+        return httpx.Response(
+            200, json=terms.model_dump(), request=httpx.Request("GET", url)
+        )
+
+    monkeypatch.setattr(httpx, "get", mock)
+    assert client.post("/internal/assess", json=data.model_dump()).status_code == 404
+    headers = {"X-Intake-Key": "test"}
+    response = client.post("/internal/assess", json=data.model_dump(), headers=headers)
+    assert response.json()["result"]["payable_amount"] == 22000
+    data.policy = {}
+    response = client.post("/internal/assess", json=data.model_dump(), headers=headers)
+    assert response.json()["result"]["decision"] == "query"
+
+
+def test_provisional_amount_requires_officer() -> None:
+    data, terms = fixture()
+    data.documents["issues"] = ["verify_ocr_amount"]
+    output = assess(data, terms)
+    assert output["result"]["decision"] == "query"
+    assert "verify_ocr_amount" in output["reasons"]
+    assert "total_mismatch" not in output["result"]["fraud_flags"]
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("Example illness (J18.9)", "Example illness"),
+        ("Example (A90)", "Example"),
+        ("Condition (bilateral)", "Condition (bilateral)"),
+        (
+            "Condition (J18.9) following accident",
+            "Condition (J18.9) following accident",
+        ),
+        ("(J18.9)", "(J18.9)"),
+    ],
+)
+def test_diagnosis_description(raw: str, expected: str) -> None:
+    from adjudication_service.assessment import diagnosis_label
+
+    assert diagnosis_label(raw) == expected
+
+
+def test_corroborated_name_keeps_original_evidence() -> None:
+    from adjudication_service.assessment import resolve
+
+    raw = "3 Sample Name ,"
+    pages: list[dict[str, Any]] = [
+        {"kind": "discharge", "fields": [{"field": "patient_name", "value": raw}]}
+    ]
+    assert resolve(pages, {}, set(), set())["patient_name"] == raw
+    pages.append(
+        {"kind": "bill", "fields": [{"field": "patient_name", "value": "Sample Name"}]}
+    )
+    assert resolve(pages, {}, set(), set())["patient_name"] == "Sample Name"
+    assert pages[0]["fields"][0]["value"] == raw
+
+
+def repeated_documents() -> tuple[Submission, Terms]:
+    from copy import deepcopy
+
+    data, terms = fixture()
+    page = data.documents["pages"][0]
+    page.update(digest="a" * 64, ordinal=0, page=1)
+    duplicate = deepcopy(page)
+    duplicate["ordinal"] = 2
+    data.documents["pages"].append(duplicate)
+    data.documents["issues"] = ["repeated_bill_invoice", "repeated_bill_pixels"]
+    return data, terms
+
+
+def test_exact_copies_keep_both_sources_and_one_ledger() -> None:
+    data, terms = repeated_documents()
+    out = assess(data, terms)
+    assert out["result"]["decision"] == "partial"
+    assert out["result"]["fraud_flags"] == []
+    assert out["result"]["payable_amount"] == 22000
+    assert len(out["ledger"]) == 4
+    assert len(data.documents["pages"]) == 3
+    assert out["evidence_notes"] == ["identical_bill_copies_counted_once"]
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "missing",
+        "changed",
+        "ocr",
+        "cross_claim_bill_pixels",
+        "cross_claim_bill_invoice",
+    ],
+)
+def test_duplicate_hold_survives_uncertainty(fault: str) -> None:
+    data, terms = repeated_documents()
+    second = data.documents["pages"][-1]
+    if fault == "missing":
+        del second["digest"]
+    elif fault == "changed":
+        second["digest"] = "b" * 64
+    elif fault == "ocr":
+        second["items"][0]["amount"] = 999
+    else:
+        data.documents["issues"].append(fault)
+    out = assess(data, terms)
+    assert out["result"]["decision"] == "query"
+    assert "duplicate_bill" in out["result"]["fraud_flags"]
+
+
+def test_identical_pages_never_clear_other_holds() -> None:
+    data, terms = repeated_documents()
+    data.documents["issues"].append("verify_ocr_amount")
+    out = assess(data, terms)
+    assert out["result"]["decision"] == "query"
+    assert "verify_ocr_amount" in out["reasons"]
+
+
+@pytest.mark.parametrize(
+    "mode", ["success", "timeout", "wrong_quote", "wrong_plan", "wrong_clause"]
+)
+def test_reasoning_is_bounded(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    from copy import deepcopy
+
+    from adjudication_service.assessment import explain_assessment
+
+    data, terms = fixture()
+    terms.model_enabled = True
+    output = assess(data, terms)
+    before = deepcopy(output)
+
+    def fake(url: str, **kwargs: Any) -> httpx.Response:
+        assert "Test Person" not in str(kwargs)
+        code = kwargs["params"]["clause"]
+        assert code in {r["clause"] for r in output["citations"]}
+        if mode == "timeout":
+            raise httpx.ReadTimeout("timeout")
+        payload = terms.model_dump()
+        payload.update(
+            explanation_clause=code, model="local", explanation="Example only"
+        )
+        if mode == "wrong_quote":
+            payload["quotes"][code] = "invented"
+        if mode == "wrong_plan":
+            payload["plan"] = "OTHER"
+        if mode == "wrong_clause":
+            payload["explanation_clause"] = "9.9"
+        return httpx.Response(200, json=payload, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", fake)
+    explain_assessment(output, terms, "http://policy", "secret")
+    assert output["result"] == before["result"]
+    assert output["ledger"] == before["ledger"]
+    assert sum("explanation" in r for r in output["citations"]) == int(
+        mode == "success"
+    )
