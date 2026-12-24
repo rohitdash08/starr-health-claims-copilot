@@ -1,4 +1,8 @@
 FROM python:3.12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd tesseract-ocr-hin \
+    && rm -rf /var/lib/apt/lists/* \
+    && for lang in eng osd hin; do tesseract --list-langs | grep -qx "$lang" || exit 1; done
 COPY --from=ghcr.io/astral-sh/uv:0.7.2 /uv /usr/local/bin/uv
 WORKDIR /app
 COPY pyproject.toml uv.lock ./

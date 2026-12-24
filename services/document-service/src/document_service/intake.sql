@@ -7,3 +7,27 @@ CREATE TABLE IF NOT EXISTS app.eval_document (
     content bytea NOT NULL,
     PRIMARY KEY (job, ordinal)
 );
+
+-- A committed page is a restart checkpoint. Retain old versions on parser upgrades.
+CREATE TABLE IF NOT EXISTS app.eval_ocr (
+    job uuid NOT NULL,
+    ordinal integer NOT NULL,
+    page integer NOT NULL CHECK (page > 0),
+    revision text NOT NULL,
+    evidence jsonb NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (job, ordinal, page, revision),
+    FOREIGN KEY (job, ordinal) REFERENCES app.eval_document(job, ordinal)
+);
+
+CREATE TABLE IF NOT EXISTS app.eval_bill_key (
+    method text NOT NULL,
+    fingerprint text NOT NULL,
+    job uuid NOT NULL,
+    ordinal integer NOT NULL,
+    page integer NOT NULL,
+    revision text NOT NULL,
+    PRIMARY KEY (method, fingerprint, job, ordinal, page, revision),
+    FOREIGN KEY (job, ordinal, page, revision)
+        REFERENCES app.eval_ocr(job, ordinal, page, revision)
+);

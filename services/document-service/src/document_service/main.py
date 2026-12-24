@@ -1,11 +1,13 @@
 from fastapi import FastAPI
 
 from .config import Settings
+from .evidence import router
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     config = settings or Settings()
     app = FastAPI(title=config.service_name)
+    app.include_router(router)
 
     @app.get("/health/live")
     def live() -> dict[str, str]:
