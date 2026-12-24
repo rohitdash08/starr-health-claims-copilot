@@ -1,0 +1,17 @@
+# Optional India-local model. Pull the configured model explicitly before testing.
+services:
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    networks: [backend]
+    volumes: [ollama_models:/root/.ollama]
+    environment:
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+    mem_limit: 2500m
+  policy:
+    environment:
+      CLAIMIQ_OLLAMA_BASE: http://ollama:11434
+      CLAIMIQ_OLLAMA_MODEL: ${CLAIMIQ_OLLAMA_MODEL:?Select a tested local model}
+volumes:
+  ollama_models:
