@@ -31,3 +31,7 @@ services:
     networks: [backend]
     depends_on: [claims]
     tmpfs: [/var/cache/nginx]
+
+  reconciler:
+    environment:
+      STARR_ENABLE_SUBMIT: "false"
