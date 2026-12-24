@@ -1,0 +1,217 @@
+import asyncio
+import time
+import xml.etree.ElementTree as xml
+from unittest.mock import MagicMock
+
+import httpx
+import pytest
+from fastapi import HTTPException
+
+from integration_service.main import create_app
+from integration_service.routes import Decision, submit
+from integration_service.soap import ENV, FIELDS, NS, Core, CoreError, envelope, parse
+
+
+def reply(content: str, status: int = 200) -> httpx.Response:
+    raw = f'<s:Envelope xmlns:s="{ENV[1:-1]}"><s:Body>{content}</s:Body></s:Envelope>'
+    return httpx.Response(status, content=raw.encode())
+
+
+def fault(code: str) -> httpx.Response:
+    return reply(
+        f"<s:Fault><detail><ErrorCode>{code}</ErrorCode></detail></s:Fault>", 500
+    )
+
+
+@pytest.fixture(autouse=True)
+def configure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STARR_SOAP_USERNAME", "example")
+    monkeypatch.setenv("STARR_SOAP_PASSWORD", "password-test")
+    monkeypatch.setenv("STARR_OFFICER_KEY", "officer")
+    monkeypatch.setenv("INTAKE_KEY", "worker")
+    monkeypatch.delenv("STARR_ENABLE_SUBMIT", raising=False)
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+
+
+def test_escaped_payload() -> None:
+    data = envelope("GetPolicy", {"PolicyNumber": "a&<>"})
+    assert xml.fromstring(data).findtext(".//" + NS + "PolicyNumber") == "a&<>"
+
+
+def test_session_renew_and_busy() -> None:
+    actions = []
+    replies = [
+        reply("<LoginResponse><SessionToken>A</SessionToken></LoginResponse>"),
+        fault("SESSION_EXPIRED"),
+        reply("<LoginResponse><SessionToken>B</SessionToken></LoginResponse>"),
+        fault("SYSTEM_BUSY"),
+        reply(
+            "<GetPolicyResponse><Policy>"
+            + "".join(f"<{field}>p</{field}>" for field in FIELDS)
+            + "</Policy></GetPolicyResponse>"
+        ),
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        actions.append(request.headers["SOAPAction"])
+        return replies.pop(0)
+
+    core = Core(httpx.MockTransport(handler))
+    assert core.lookup("p")["PolicyNumber"] == "p"
+    assert actions == ["Login", "GetPolicy", "Login", "GetPolicy", "GetPolicy"]
+
+
+def test_call_count() -> None:
+    core = Core(
+        httpx.MockTransport(
+            lambda _: reply(
+                "<LoginResponse><SessionToken>T</SessionToken></LoginResponse>"
+            )
+        )
+    )
+    for _ in range(25):
+        core.reserve()
+    assert core.remaining == 0
+    core.reserve()
+    assert core.remaining == 24
+
+
+@pytest.mark.parametrize("code", ["INVALID_REQUEST", "POLICY_NOT_FOUND", "SYSTEM_BUSY"])
+def test_retry_limits(code: str) -> None:
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return fault(code)
+
+    with pytest.raises(CoreError, match=code):
+        Core(httpx.MockTransport(handler)).lookup("x")
+    assert len(calls) == (3 if code == "SYSTEM_BUSY" else 1)
+
+
+def test_no_blind_submit_retry() -> None:
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if request.headers["SOAPAction"] == "Login":
+            return reply(
+                "<LoginResponse><SessionToken>A</SessionToken></LoginResponse>"
+            )
+        raise httpx.ReadTimeout("delayed")
+
+    with pytest.raises(CoreError, match="UNAVAILABLE"):
+        Core(httpx.MockTransport(handler)).call(
+            "SubmitClaimDecision", {"RequestId": "a"}
+        )
+    assert len(calls) == 2
+
+
+def test_reconcile() -> None:
+    status = reply(
+        "<GetClaimStatusResponse><ReferenceNumber>ref</ReferenceNumber>"
+        "<PayableAmount>12.0</PayableAmount><Status>OK</Status></GetClaimStatusResponse>"
+    )
+    core = Core(httpx.MockTransport(lambda _: status))
+    core.token = "token"
+    core.remaining = 2
+    core.deadline = time.monotonic() + 10
+    fields = {"ClaimId": "x", "PayableAmount": "12.00"}
+    assert core.reconcile(fields, "ref")["Status"] == "OK"
+    with pytest.raises(CoreError, match="RECONCILIATION_REQUIRED"):
+        core.reconcile(fields, "other")
+
+
+def test_unsafe_xml() -> None:
+    with pytest.raises(CoreError):
+        parse("Login", b'<!DOCTYPE a [<!ENTITY x "b">]><a>&x;</a>', 200)
+
+
+def test_officer_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    data = {
+        "claim_id": "fake",
+        "decision": "approve",
+        "source": "manual",
+        "payable_amount": 10,
+        "officer": "person",
+        "approved": True,
+        "remarks": "checked",
+    }
+
+    async def check() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app()), base_url="http://private"
+        ) as client:
+            route = "/internal/submit"
+            assert (await client.post(route, json=data)).status_code == 404
+            assert (
+                await client.post(route, json=data, headers={"X-Intake-Key": "worker"})
+            ).status_code == 404
+            headers = {"X-Officer-Key": "officer"}
+            assert (
+                await client.post(route, json=data, headers=headers)
+            ).status_code == 403
+            monkeypatch.setenv("STARR_ENABLE_SUBMIT", "true")
+            denied = await client.post(
+                route, json={**data, "approved": False}, headers=headers
+            )
+            assert denied.status_code == 403
+            invalid = await client.post(
+                route, json={**data, "source": "eval"}, headers=headers
+            )
+            assert invalid.status_code == 422
+
+    asyncio.run(check())
+
+
+def test_submission_reuses_durable_request_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Simulate a crash after remote acceptance and before local persistence."""
+    db = MagicMock()
+    connection = MagicMock()
+    connection.return_value.__enter__.return_value = db
+    monkeypatch.setattr("integration_service.routes.psycopg.connect", connection)
+    request = Decision.model_validate(
+        {
+            "claim_id": "example",
+            "officer": "A",
+            "remarks": "checked",
+            "payable_amount": 10,
+            "decision": "approve",
+            "approved": True,
+            "source": "manual",
+        }
+    )
+    core = MagicMock(spec=Core)
+    record: list[object] = []
+
+    def execute(sql: str, params: tuple[object, ...]) -> MagicMock:
+        cursor = MagicMock()
+        if "pg_try_advisory_lock" in sql:
+            cursor.fetchone.return_value = (True,)
+        elif "INSERT INTO" in sql and not record:
+            record.extend([params[1], params[2], None, 0])
+        elif "SELECT request_id" in sql:
+            cursor.fetchone.return_value = tuple(record)
+        elif "attempts=attempts+1" in sql:
+            record[3] = 1
+        elif "SET reference" in sql:
+            record[2] = params[0]
+        return cursor
+
+    db.execute.side_effect = execute
+    core.call.side_effect = [CoreError("UNAVAILABLE"), {}, {"ReferenceNumber": "ref"}]
+    with pytest.raises(CoreError):
+        submit(core, request)
+    submit(core, request)
+    submit(core, request)
+    calls = core.call.call_args_list
+    assert [c.args[0] for c in calls] == [
+        "SubmitClaimDecision",
+        "GetClaimStatus",
+        "SubmitClaimDecision",
+    ]
+    assert calls[0].args[1]["RequestId"] == calls[2].args[1]["RequestId"]
+    assert core.reconcile.call_count == 2
+    with pytest.raises(HTTPException) as conflict:
+        submit(core, request.model_copy(update={"remarks": "edited"}))
+    assert conflict.value.status_code == 409
