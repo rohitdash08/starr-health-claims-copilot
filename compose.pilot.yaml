@@ -113,3 +113,17 @@ services:
   identity:
     <<: *service
     build: ./services/identity-service
+
+  reconciler:
+    <<: *service
+    build: ./services/integration-service
+    command: [/app/.venv/bin/python, -m, integration_service.scheduler]
+    environment:
+      STARR_ENABLE_SUBMIT: ${STARR_ENABLE_SUBMIT:-false}
+      STARR_RECONCILE_CRON: "${STARR_RECONCILE_CRON:-* * * * *}"
+      PGHOST: postgres
+      PGDATABASE: claimiq_integration
+      PGUSER: integration_app
+      PGPASSWORD: ${INTEGRATION_DB_APP_PASSWORD}
+      STARR_SOAP_USERNAME: ${STARR_SOAP_USERNAME:-}
+      STARR_SOAP_PASSWORD: ${STARR_SOAP_PASSWORD:-}

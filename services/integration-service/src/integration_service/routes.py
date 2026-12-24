@@ -11,6 +11,7 @@ import psycopg
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
+from .scheduler import record, snapshot
 from .soap import Core, CoreError
 
 Identifier = Annotated[
@@ -75,6 +76,11 @@ def submit(core: Core, decision: Decision) -> dict[str, str]:
         if not row or row[1] != fingerprint:
             raise HTTPException(409, "Decision differs from original submission")
         fields["RequestId"] = str(row[0])
+        db.execute(
+            """UPDATE app.starr_submission SET expected_amount=%s,
+                    expected_decision=%s WHERE claim_id=%s""",
+            (amount, decision.decision.upper(), decision.claim_id),
+        )
         reference = row[2]
         if not reference:
             if row[3]:
@@ -95,21 +101,38 @@ def submit(core: Core, decision: Decision) -> dict[str, str]:
             if not reference:
                 raise CoreError("RECONCILIATION_REQUIRED")
             db.execute(
-                """UPDATE app.starr_submission SET reference=%s
+                """UPDATE app.starr_submission SET reference=%s,
+                       due_at=now()+interval '1 minute'
                        WHERE claim_id=%s""",
                 (reference, decision.claim_id),
             )
-        result = core.reconcile(fields, reference)
-        db.execute(
-            """UPDATE app.starr_submission SET remote_status=%s,
-                   checked_at=now() WHERE claim_id=%s""",
-            (result["Status"], decision.claim_id),
-        )
+        try:
+            result = core.reconcile(fields, reference)
+        except CoreError:
+            record(db, decision.claim_id, "officer", None)
+            raise
+        record(db, decision.claim_id, "officer", result["Status"])
         return result
+
+
+class StatusRequest(BaseModel):
+    claim_id: Identifier
 
 
 def install(app: FastAPI) -> None:
     core = Core()
+
+    @app.post("/internal/status", include_in_schema=False)
+    def status(
+        request: StatusRequest, x_officer_key: Annotated[str, Header()] = ""
+    ) -> dict[str, object]:
+        authorize(x_officer_key, "STARR_OFFICER_KEY")
+        if x_officer_key == os.getenv("INTAKE_KEY"):
+            raise HTTPException(403)
+        try:
+            return snapshot(request.claim_id)
+        except psycopg.Error:
+            raise HTTPException(503, "Status storage unavailable") from None
 
     @app.post("/internal/lookup", include_in_schema=False)
     def lookup(
