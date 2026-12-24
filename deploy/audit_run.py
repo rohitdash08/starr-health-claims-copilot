@@ -12,6 +12,23 @@ with psycopg.connect() as db:
            FROM app.eval_intake WHERE source='eval'"""
     ).fetchall()
 
+    details = db.execute(
+        """SELECT claim_id, assessment->'result'->>'decision',
+            assessment->'reasons', assessment->'ledger',
+            assessment->'workflow'->>'outcome',
+            assessment->'reasoning'->>'state'
+           FROM app.eval_intake WHERE source='eval' ORDER BY claim_id"""
+    ).fetchall()
+
+# Synthetic benchmark only. Compare deduction types with offline gold labels.
+for claim, decision, holds, ledger, outcome, reasoning in details:
+    deductions = sorted({
+        code for line in ledger or [] if line["payable"] < line["billed"]
+        for code in line["clauses"]
+    })
+    print(claim, decision, "deduction clauses", deductions, "holds", holds,
+          "review", outcome, "reasoning", reasoning)
+
 reasons = Counter(code for _, codes, _ in rows for code in (codes or []))
 print("Assessment reasons", dict(reasons))
 print(
