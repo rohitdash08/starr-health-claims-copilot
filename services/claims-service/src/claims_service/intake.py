@@ -78,13 +78,17 @@ def install(app: FastAPI) -> None:
         return {"status_url": f"{base}/api/eval/claims/status/{job}"}
 
     @app.get("/api/eval/claims/status/{job}")
-    def status(job: UUID) -> dict[str, str]:
+    def status(job: UUID) -> dict[str, Any]:
         with psycopg.connect() as db:
             row = db.execute(
-                "SELECT status FROM app.eval_intake WHERE job=%s", (job,)
+                "SELECT status,assessment->'result' FROM app.eval_intake "
+                "WHERE job=%s AND source='eval'",
+                (job,),
             ).fetchone()
         if not row:
             raise HTTPException(404)
+        if row[0] == "ready":
+            return {"status": "ready", "result": row[1]}
         return {"status": row[0]}
 
     @app.post(

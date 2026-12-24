@@ -1,0 +1,80 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ClaimIQ · Review desk</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f6;color:#153043;font:15px/1.55 system-ui}header,main{display:flex;gap:20px;padding:20px 3%}header{align-items:center;background:#112e3e;color:white}header b{font-size:22px}header span{margin-left:auto;color:#a6e5dc}button,input,select,textarea{font:inherit;padding:9px 11px;border:1px solid #cbd8dc;border-radius:6px;background:white;color:inherit;max-width:100%}button,summary{cursor:pointer}button:hover,.active{background:#e0f6f3;border-color:#0e887d}button.primary{background:#086b63;color:white}section,aside,article,dialog{background:white;padding:19px;border:1px solid #dce6e9;border-radius:12px}aside{width:250px;align-self:start}aside button{display:block;width:100%;text-align:left;margin:7px 0}article{flex:1;min-width:0}h2,h3{margin:0 0 12px}small{display:block;color:#506875}section{margin-top:14px}summary{font-weight:600}form{display:grid;gap:10px}dialog{width:440px}dialog::backdrop{background:#112e3e80}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start}#paper{position:relative}#paper img{display:block;width:100%}#mark{position:absolute;background:#faba2940;border:2px solid #d68309}#viewer{position:sticky;top:12px}p{overflow-wrap:anywhere}#queue{max-height:70vh;overflow:auto}#facts button{display:block;text-align:left;width:100%;margin-top:5px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}.money{font-size:26px;color:#006c61;font-weight:650}#flags{color:#994314}#note{margin:0 3%;background:#fff3dc} @media(max-width:950px){main,.grid{display:block}aside{width:100%}#queue{max-height:200px}#viewer{position:static}}
+</style>
+<header><b>ClaimIQ</b> Officer workspace <span>Synthetic pilot</span><button class="primary" id="new">+ New claim</button></header>
+<p role="alert" id="note"></p>
+<main><aside><h3>Claim queue</h3><small id="metrics"></small><input id="search" placeholder="Filter claims" aria-label="Filter claims"><div id="queue"></div></aside>
+<article><h2 id="title">Select a claim</h2><small id="state">Open a claim to review its evidence and calculation.</small>
+<div id="work" hidden><div class="grid"><div>
+<section><small>Provisional payable</small><div class="money" id="pay"></div><p id="flags"></p><div id="facts"></div></section>
+<section><h3>Line decisions</h3><div id="ledger"></div></section>
+<section><h3>Policy evidence</h3><div id="quotes"></div></section>
+<section><h3>Officer decision</h3><form id="review"><select aria-label="Decision" name="decision"><option>approve</option><option>partial</option><option>query</option><option>reject</option></select>
+<input aria-label="Payable amount" name="payable_amount" type="number" min="0" step="0.01" required><textarea name="reason" placeholder="Record your reason" required maxlength="500"></textarea><button class="primary">Record decision or override</button></form>
+<button id="submit" hidden>Submit reviewed decision to sandbox</button><pre id="audit"></pre></section></div>
+<section id="viewer"><h3>Source document</h3><select id="pages" aria-label="Source page"></select><p id="line"></p><div id="paper"><img id="scan" alt="Selected source page"><div id="mark" hidden></div></div><details><summary>Extracted candidates</summary><div id="candidates"></div></details></section></div></div></article></main>
+<dialog id="dialog"><form id="upload"><h2>New claim</h2><input required name="claim_id" placeholder="Unique claim ID"><input required name="policy_number" placeholder="Policy number"><label><input type="checkbox" name="network" checked> Network hospital</label><input required type="file" multiple accept="image/jpeg,image/png,application/pdf" name="files"><button class="primary">Process documents</button><button type="button" id="cancel">Cancel</button></form></dialog>
+<script>
+const $=id=>document.getElementById(id), money=n=>n==null?'Unknown':Number(n).toLocaleString('en-IN',{style:'currency',currency:'INR'});
+let selected='',rows=[],pending=false,epoch=0;
+const el=(tag,text,parent)=>{let e=document.createElement(tag);e.textContent=text;parent.append(e);return e};
+async function api(path,data){
+ let r=await fetch(path,{cache:'no-store',headers:{'X-ClaimIQ':'desk','Content-Type':'application/json'},method:data?'POST':'GET',body:JSON.stringify(data)});
+ if(!r.ok)throw Error('Request failed ('+r.status+'). Check the claim, amount and current review status.');return r.json()
+}
+window.onunhandledrejection=e=>$('note').textContent=e.reason.message;
+function list(){
+ $('queue').replaceChildren();
+ let times=rows.filter(x=>x.reviewed_at).map(x=>Number(x.seconds));
+ $('metrics').textContent=rows.length+' recent · '+times.length+' reviewed'+(times.length?' · mean '+Math.round(times.reduce((a,b)=>a+b,0)/times.length)+'s':'');
+ for(let r of rows.filter(r=>r.claim_id.toLowerCase().includes($('search').value.toLowerCase()))){
+ let b=el('button',r.claim_id,$('queue'));if(r.job===selected)b.className='active';
+ el('small',(r.reviewed_at?'Reviewed':r.decision||r.status)+' · '+Math.floor(r.seconds/60)+' min',b);b.onclick=()=>openClaim(r.job)
+ }}
+async function refresh(){rows=await api('/desk');list();if(pending)await openClaim(selected)}
+async function openClaim(job){
+ const ticket=++epoch;selected=job;list();$('work').hidden=true;$('note').textContent='';
+ const d=await api('/desk/'+job);if(ticket!==epoch)return;
+ $('title').textContent=d.claim_id;$('state').textContent=d.source+' · '+d.status+(d.reviewed_at?' · Reviewed':'');
+ pending=['queued','processing'].includes(d.status);if(!d.assessment)return;
+ $('work').hidden=false;
+ const a=d.assessment,r=a.result,pages=a.documents.pages;
+ $('pay').textContent=money(r.payable_amount)+' · '+r.decision;
+ $('flags').textContent=[...new Set([...r.fraud_flags,...a.reasons])].join(' · ').replaceAll('_',' ');
+ for(let id of ['facts','quotes','ledger','pages'])$(id).replaceChildren();
+ function show(p,i){
+ if(!p)return;
+ $('pages').selectedIndex=pages.indexOf(p);
+ $('scan').src='/desk/'+job+'/'+p.ordinal+'/'+p.page;
+ const row=p.lines[i];$('mark').hidden=!row;
+ $('line').textContent=row?row.text+' · OCR '+Math.round(row.confidence)+'%':'Choose a field to highlight its source.';
+ if(row){const [x,y,u,v]=row.box;Object.assign($('mark').style,{left:x*100+'%',top:y*100+'%',width:(u-x)*100+'%',height:(v-y)*100+'%'})}
+ $('candidates').replaceChildren();for(const f of p.fields)el('button',f.field+' · '+f.value,$('candidates')).onclick=()=>show(p,f.line)
+ }
+ for(const p of pages)el('option',(p.ordinal+1)+' · '+p.kind+' / page '+p.page,$('pages'));
+ $('pages').onchange=()=>show(pages[$('pages').selectedIndex]);show(pages[0]);
+ for(const [k,v] of Object.entries(r.fields)){
+ const button=el('button',k.replaceAll('_',' ')+' · '+(v??'Unresolved'),$('facts'));
+ const options=pages.flatMap(p=>p.fields.filter(f=>f.field===k).map(f=>({p,f})));
+ const hit=options.find(({f})=>String(f.value)===String(v)||(k==='total_billed'&&Number(f.value)===v))||options[0];
+ button.disabled=!hit;if(hit)button.onclick=()=>show(hit.p,hit.f.line);
+ }
+ for(const item of a.ledger){
+ let b=el('button',item.label+' · '+money(item.billed)+' → '+money(item.payable),$('ledger'));
+ b.onclick=()=>show(pages.find(p=>p.ordinal===item.ordinal&&p.page===item.page),item.line);
+ el('p',item.reason,$('ledger'))}
+ for(const ref of a.citations){el('strong',ref.plan+' § '+ref.clause+' · p. '+ref.page,$('quotes'));el('p',ref.quote,$('quotes'));if(ref.explanation)el('p',ref.explanation,$('quotes'))}
+ $('audit').textContent=JSON.stringify(d.audit,null,2);$('review').style.display=d.reviewed_at?'none':'grid';
+ $('review').elements.decision.value=r.decision;$('review').elements.payable_amount.value=r.payable_amount;$('review').elements.reason.value='';
+ $('submit').hidden=!(d.can_submit&&d.source==='manual'&&d.reviewed_at&&!d.audit.some(x=>x.event==='core'||x.detail.after?.decision==='query'));
+}
+$('search').oninput=list;$('new').onclick=()=>$('dialog').showModal();$('cancel').onclick=()=>$('dialog').close();
+$('review').onsubmit=async e=>{e.preventDefault();let data=Object.fromEntries(new FormData(e.target));data.payable_amount=Number(data.payable_amount);await api('/desk/'+selected+'/review',data);await openClaim(selected);await refresh()};
+$('submit').onclick=async()=>{if(confirm('Send this reviewed decision to the SOAP sandbox?')){await api('/desk/'+selected+'/submit',{});await openClaim(selected)}};
+$('upload').onsubmit=async e=>{e.preventDefault();let f=new FormData(e.target);$('dialog').close();
+ let files=await Promise.all(f.getAll('files').map(file=>new Promise((ok,fail)=>{let reader=new FileReader();reader.onload=()=>ok(reader.result.split(',')[1]);reader.onerror=fail;reader.readAsDataURL(file)})));
+ let d=await api('/desk',{claim_id:f.get('claim_id'),policy_number:f.get('policy_number'),network:f.has('network'),files});$('upload').reset();await openClaim(d.job);await refresh()};
+refresh();setInterval(refresh,8000)
+</script></html>
