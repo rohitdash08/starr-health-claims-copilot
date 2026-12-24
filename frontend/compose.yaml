@@ -1,0 +1,12 @@
+services:
+  portal:
+    build: .
+    ports: ["127.0.0.1:8080:80"]
+    networks: [pilot]
+    restart: unless-stopped
+    tmpfs:
+      - /var/cache/nginx
+networks:
+  pilot:
+    external: true
+    name: claimiq-pilot_backend
