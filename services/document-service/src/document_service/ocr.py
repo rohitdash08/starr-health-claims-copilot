@@ -170,7 +170,8 @@ TOTAL = re.compile(
     r"^[ _:|;,.]*(?:grand\s+)?total\b[ :|;,]*(?:rs\.?\s*|₹\s*)?(.*)$", re.IGNORECASE
 )
 INVOICE = re.compile(
-    r"bill\s*(?:no\.?|number)\s*[:#]\s*([A-Z0-9][A-Z0-9/-]{4,})\s*$", re.IGNORECASE
+    r"(?:bill|invoice)\s*(?:no\.?|number)?\s*[:#]\s*([A-Z0-9][A-Z0-9/-]{4,})\s*$",
+    re.IGNORECASE,
 )
 
 

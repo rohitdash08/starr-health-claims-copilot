@@ -18,10 +18,11 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 from pypdf.errors import PdfReadError
 
+from .duplicates import investigate, keys
 from .ocr import Record, recognize, review
 from .receive import LIMIT, inspect_file
 
-REVISION = "tesseract-eng-v2"
+REVISION = "tesseract-eng-v3"
 MAX_PAGES = 100
 NO_STORE = {"Cache-Control": "no-store"}
 # PDFium calls may not overlap, even calls on different documents.
@@ -150,7 +151,7 @@ def _read(db: psycopg.Connection, job: UUID, ordinal: int, page: int) -> Record:
             (*key, Jsonb(result)),
         )
         if result["kind"] == "bill":
-            for method, value in _keys(result):
+            for method, value in keys(result):
                 db.execute(
                     """INSERT INTO app.eval_bill_key
                        (method,fingerprint,job,ordinal,page,revision)
@@ -158,13 +159,6 @@ def _read(db: psycopg.Connection, job: UUID, ordinal: int, page: int) -> Record:
                     (method, value, *key),
                 )
     return result
-
-
-def _keys(page: Record) -> set[tuple[str, str]]:
-    keys = {("pixels", page["digest"])}
-    for invoice in page["invoices"]:
-        keys.add(("invoice", hashlib.sha256(invoice["number"].encode()).hexdigest()))
-    return keys
 
 
 def collect(db: psycopg.Connection, job: UUID) -> Record:
@@ -186,13 +180,7 @@ def collect(db: psycopg.Connection, job: UUID) -> Record:
     for page in pages:
         if page["kind"] != "bill":
             continue
-        for method, value in _keys(page):
-            if db.execute(
-                """SELECT 1 FROM app.eval_bill_key
-                        WHERE method=%s AND fingerprint=%s AND job<>%s LIMIT 1""",
-                (method, value, job),
-            ).fetchone():
-                issues.add("cross_claim_bill_" + method)
+        issues.update(investigate(db, job, page))
     return {"pages": pages, "issues": sorted(issues), "revision": REVISION}
 
 
