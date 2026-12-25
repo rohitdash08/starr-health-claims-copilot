@@ -67,7 +67,7 @@ def save_sample(data: Sample) -> str:
             ).fetchone()
             if not prior or prior[0] != meta:
                 raise HTTPException(409, "Sample identity or content changed")
-            recoverable = prior[1] == "failed" or (prior[1] == "ready" and prior[3])
+            recoverable = prior[1] == "failed"
             if not recoverable or prior[2] or not data.retry_failed:
                 return str(prior[1])
             db.execute(
