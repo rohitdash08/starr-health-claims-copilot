@@ -70,6 +70,11 @@ def lines(image: Image.Image, psm: str = "6") -> list[Record]:
 
 
 def classify(text: str) -> str:
+    # An explicit summary heading outweighs an incidental invoice reference.
+    if re.search(r"^\s*discharge summary\s*$", text, re.I | re.M) and not re.search(
+        r"final bill|(?:particulars|description).*amount", text, re.I
+    ):
+        return "discharge"
     for kind, pattern in [
         ("bill", r"final bill|invoice|bill no\b|particulars.*amount"),
         ("discharge", r"discharge summary|date of admission"),
@@ -96,7 +101,7 @@ FIELDS = {
     ),
     "diagnosis": r"diagnosis\s*[:.-]\s*(.+)",
 }
-MONEY = r"((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})$"
+MONEY = r"((?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d\d)+,\d{3}|\d+)\.\d{2})$"
 
 
 def extract(rows: list[Record]) -> Record:
@@ -129,7 +134,9 @@ def extract(rows: list[Record]) -> Record:
         if re.match(r"^(grand\s+)?total\b", text, re.IGNORECASE):
             table = False
             if match := re.fullmatch(
-                r"(?:grand\s+)?total[ :|]*(?:rs\.?\s*)?" + MONEY, text, re.IGNORECASE
+                r"(?:grand\s+)?total[ :|]*(?:(?:rs\.?|inr|₹)\s*)?" + MONEY,
+                text,
+                re.IGNORECASE,
             ):
                 fields.append(
                     {
@@ -167,7 +174,8 @@ def extract(rows: list[Record]) -> Record:
 
 REQUIRED = set(FIELDS) | {"total_billed"}
 TOTAL = re.compile(
-    r"^[ _:|;,.]*(?:grand\s+)?total\b[ :|;,]*(?:rs\.?\s*|₹\s*)?(.*)$", re.IGNORECASE
+    r"^[ _:|;,.]*(?:grand\s+)?total\b[ :|;,]*(?:(?:rs\.?|inr|₹)\s*)?(.*)$",
+    re.IGNORECASE,
 )
 INVOICE = re.compile(
     r"(?:bill|invoice)\s*(?:no\.?|number)?\s*[:#]\s*([A-Z0-9][A-Z0-9/-]{4,})\s*$",
