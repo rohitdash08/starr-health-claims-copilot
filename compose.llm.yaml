@@ -17,6 +17,9 @@ services:
     environment:
       CLAIMIQ_POLICY_SEARCH: "true"
       CLAIMIQ_OLLAMA_MODEL: ${CLAIMIQ_OLLAMA_MODEL:?Select a tested local model}
+  adjudication:
+    environment:
+      CLAIMIQ_POLICY_SEARCH: "true"
   policy:
     environment:
       CLAIMIQ_OLLAMA_BASE: http://ollama:11434

@@ -1,8 +1,8 @@
 param(
     [switch]$Samples,
     [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9._:-]*$')][string]$Model,
-    [string]$InfraEnv = 'D:\StartUp\ClaimIQ-Platform\.env',
-    [string]$SandboxEnv = 'D:\StartUp\Starr-Health-Claims-Copilot\.env'
+    [string]$InfraEnv = (Join-Path $PSScriptRoot '../../ClaimIQ-Platform/.env'),
+    [string]$SandboxEnv = (Join-Path $PSScriptRoot '../.env')
 )
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')

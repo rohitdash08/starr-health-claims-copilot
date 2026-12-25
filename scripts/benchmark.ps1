@@ -2,8 +2,8 @@ param([Parameter(Mandatory)][string]$Pack,[ValidateSet(20,60)][int]$Count=20,
 [ValidateSet('true','false')][string]$Network='true',
 [switch]$Bedrock,
 [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9._:-]*$')][string]$Model,
-[string]$InfraEnv='D:\StartUp\ClaimIQ-Platform\.env',
-[string]$SandboxEnv='D:\StartUp\Starr-Health-Claims-Copilot\.env',
+[string]$InfraEnv=(Join-Path $PSScriptRoot '../../ClaimIQ-Platform/.env'),
+[string]$SandboxEnv=(Join-Path $PSScriptRoot '../.env'),
 [switch]$ReuseLocalModels,
 [switch]$ModelCheckOnly,
 [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_.-]*$')][string]$ModelVolume='claimiq-pilot_ollama_models')
@@ -69,6 +69,12 @@ try {
         if (!$available) { throw 'Local model server unavailable' }
         docker @flags exec -T ollama ollama pull $Model
         if ($LASTEXITCODE) { throw 'Model download failed' }
+        docker @flags exec -T ollama ollama pull all-minilm:latest
+        if ($LASTEXITCODE) { throw 'Embedding model download failed' }
+    }
+    if ($Model) {
+        docker @flags exec -T policy /app/.venv/bin/python -m policy_service.search
+        if ($LASTEXITCODE) { throw 'Policy vector index or retrieval failed' }
     }
     if ($Bedrock -or $Model) {
         Write-Host "Loading model and checking grounded policy explanations..."
