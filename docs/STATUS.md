@@ -1,12 +1,48 @@
-# Phase 0A recovery
+# ClaimIQ project status
 
-- A complete. Verified main, write/read/removal, dataset exclusions and local uv cache. Windows sandbox helper failed at process creation. PowerShell worked with escalation.
-- B complete. Identity locked and synced on Python 3.12.10. Seven tests, lint, formatting and strict mypy passed.
-- claims-service verified on port setting 8002. Seven tests and all static checks passed.
-- document-service verified on port setting 8003. Seven tests and all static checks passed.
-- policy-service verified on port setting 8004. Seven tests and all static checks passed.
-- adjudication-service verified on port setting 8005. Seven tests and all static checks passed.
-- integration-service verified on port setting 8006. Seven tests and all static checks passed.
-- C complete. All six use independent locks and environments. Health tests use HTTPX directly.
-- D complete. README, two accepted ADRs, Dockerfiles, verification script and placeholders added. Container builds excluded from this run.
-- E complete. Full sequential locked verification on CPython 3.12.10 passed 42/42 tests, Ruff lint and formatting, and strict mypy across six services. Both challenge paths remain ignored and untracked. Nothing staged. PHASE_0A_READY_FOR_REVIEW. Stop here for review.
+Current development is based on 6407530 on feature/claim-reassessment. This record distinguishes prior pilot observations from the current working tree. Current developer instructions define scope.
+
+## Platform
+
+Six Python 3.12 FastAPI services own separate data and configuration. Identity handles identity infrastructure. Claims owns intake, queues, officer sessions, audit and recommendations. Document stores original files, Tesseract OCR and page evidence. Policy retrieves versioned clauses. Adjudication runs LangGraph checks, fraud detection and deterministic Decimal calculations. Integration handles SOAP lookup and separately controlled submission and reconciliation. PostgreSQL provides persistence, RabbitMQ supports asynchronous processing, and React with TypeScript provides the workbench.
+
+The officer experience includes private imports, document previews, line reconciliation, a claim-grounded assistant and a public read-only sample workspace. Local Ollama uses all-minilm embeddings for exact cosine search over curated policy excerpts, Qwen 2.5 1.5B for explanations and Moondream for cropped name rereads. Models cannot independently authorize payment. All three models were previously installed. No fresh live inference is claimed here.
+
+## Measurement and evaluation
+
+- Historical pilot using review-v1 reported 60/60 imports, 286/286 matching attachment hashes and 60/60 recommendations with citations and Qwen explanations. Historical 20-case results were extraction micro-F1 0.95, decision accuracy 65%, payable MAE INR 0.107 and 20/20 within INR 1.
+- Current workflow uses review-v1.2. Historical assessments are stale. Eligible-expense approval can differ from a billed-total gold label. Keep disagreements visible and preserve paise.
+- Sprint 2 added isolated benchmark reuse of local models. No fresh score yet. No complete authorized lookup replay was found in .discovery, hosted SOAP residency is unconfirmed and the benchmark references an absent .env.pilot. Keep settlement disabled.
+- Evaluation intake accepts URL strings and Boolean network. Ready polling returns status plus nested result. The archived contract's health-only note and tentative top-level result assumption are outdated relative to code. Five offline benchmark tests passed. The described external live validator is absent. The organizer brief confirms flag-controlled asynchronous POST /api/eval/claims and status_url polling. Sequential hidden submissions, planted fraud and deployed reachability still need external verification. Official approve means full payment and partial means less than billed. The retained eligible-expense interpretation can approve below billed when only contractual exclusions remain.
+
+## Delivery status
+
+| Area | Evidence and remaining work |
+| --- | --- |
+| M1 · Discovery and rollout | Partial. Architecture and residency approach exist. Validate five-officer pilot, success metrics, risks, mitigations and rollout evidence. |
+| M2 · Ingestion | Multi-file async intake, retry, progress, page classification, OCR, fields and structured charges implemented. Historical import evidence above. |
+| M3 · Adjudication | Room and proportional deductions, co-pay, sub-limits, waiting periods, exclusions, line reasons and cited explanations implemented. Current accuracy unmeasured. |
+| M4 · Fraud and quality | Duplicate bills, date inconsistencies, bill reconciliation and name/age checks implemented. Reassess false alarms against labelled evidence. |
+| M5 · Officer workbench | Queue, highlighted sources, reasoned reviews, audit and turnaround metrics implemented. Verify all field links and new actions on live staging. |
+| M6 · Core | SOAP adapter, session renewal, retry, idempotency, submission and reconciliation code present. Live integration acceptance outstanding. No settlement authorized here. |
+| M7 | Deferred until V1 deployment and verification. Preserve policy version and effective-date extension points. |
+| G1 · Evaluations | F1, decision, payable error and latency reporting exist. Validate stage coverage and INR cost per claim. |
+| G2 · Auditability | Worker, review, correction and core events exist. Full event coverage needs verification. |
+| Engineering and bonus | Tests, Compose stack and claim-grounded assistant exist. Clean on-prem install and public deployment unverified. Handwritten Hindi support unverified. |
+| Sprint 3 | In progress. Versioned individual and selected reassessment, officer corrections, identity checks, evidence actions and comparison UI are implemented locally. Test PostgreSQL verified populated migration, concurrency, retries, stale fencing and preserved references with simulated downstream services. Chrome verified sign-in, two-claim bulk processing, field correction and history against the actual claims API and isolated PostgreSQL with simulated downstream responses. A separate fixture checked unavailable vision. No pilot migration or refresh. |
+
+## Local verification
+
+- Sequential Python 3.12 checks passed across all six services. 239 tests passed and two opt-in tests skipped. Ruff lint, formatting and strict mypy passed. The isolated pgvector suite subsequently passed with fixture embeddings. Live Ollama assistant testing remains open.
+- Disposable PostgreSQL 16 tests included real Tesseract on generated invoices, duplicate checks, fresh OCR revision reuse, and integration recovery using simulated SOAP. Five offline evaluation tests and 25 frontend tests passed. The TypeScript and Vite production build passed.
+- Apply the additive reassessment section of claims intake.sql under the claims migrator before deploying the new worker and desk. Configure CLAIMIQ_REASSESS_OPERATORS as comma-separated officer IDs for sample or finalized work. Public viewers and evaluation jobs cannot request refresh. Changed OCR anchors fail closed and retain the last result.
+
+## Next milestones
+
+1. Complete owner review and staged end-to-end regression checks. Validate the claims migration and operator permissions in staging. Exercise fresh OCR, lookup and adjudication together with authorized synthetic inputs.
+2. Establish India-resident lookup access, run the isolated 20-case benchmark and investigate extraction, fraud and decision differences. Verify live evaluation isolation and zero settlement side effects.
+3. Complete V1 deployment, monitoring, recovery and officer acceptance checks. Review release documentation separately. Revisit M7 after verification.
+
+## Release gates
+
+Organizer deadline is 27 December 2026 at 11:59 PM IST. Verify public repository creation after 21 December, meaningful history and absence of secrets. Check incognito access and maintain deployment through 31 January 2027. Release review must cover setup, configuration, test logins, feature and AI usage logs, diagrams, data model, trade-offs, evaluation routes and tool names. Demonstrate deterministic calculations, officer evidence and change isolation. M7 requirements have been received and remain deferred.
