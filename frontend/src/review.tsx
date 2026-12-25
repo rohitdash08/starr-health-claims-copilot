@@ -1,3 +1,4 @@
+import { Refresh,active as processing } from "./Refresh";
 import { NameCheck } from "./NameCheck";
 import { Assistant } from "./Assistant";
 import { useEffect, useState, useRef } from "react";
@@ -12,6 +13,7 @@ import {
   stage,
   sources,
   reviewTasks,
+  outstanding,
   invoiceChecks,
   reviewSummary,
   paise,
@@ -137,7 +139,7 @@ export function Review({
         const data = await api<Detail>(path);
         if (!active) return;
         set(data);
-        if (["queued", "processing"].includes(data.status))
+        if (processing(data.status)||processing(data.history?.[0]?.state))
           timer = window.setTimeout(read, 3000);
       } catch (e) {
         if (active) err((e as Error).message);
@@ -148,7 +150,7 @@ export function Review({
       active = false;
       clearTimeout(timer);
     };
-  }, [api, path]);
+  }, [api, path, revision]);
   async function save(endpoint: string, data: unknown) {
     wait(true);
     err("");
@@ -242,10 +244,21 @@ export function Review({
               </div>
             ))}
           </section>
+          {user !== "sample-viewer" && d.source !== "eval" && (
+            <Refresh
+              api={api}
+              jobs={{ [job]: d.history?.[0]?.revision ?? 0 }}
+              detail={d}
+              done={() => bump((n) => n + 1)}
+              view={view}
+            />
+          )}
           {d?.eligible_in_full && total != null && (
-            <p className="notice">Approved recommendation for all eligible charges.
-              Clause 5.1 excludes {rupees((paise(total)-paise(r.payable_amount))/100)}.
-              Payable: {rupees(r.payable_amount)}. Officer confirmation is required.
+            <p className="notice">
+              Approved recommendation for all eligible charges. Clause 5.1
+              excludes {rupees((paise(total) - paise(r.payable_amount)) / 100)}.
+              Payable: {rupees(r.payable_amount)}. Officer confirmation is
+              required.
             </p>
           )}
           {a.evidence_notes?.includes("identical_bill_copies_counted_once") && (
@@ -261,12 +274,49 @@ export function Review({
                 <b>Verify evidence before deciding</b>
               </div>
               <div className="signals">
-                {[...new Set([...r.fraud_flags, ...a.reasons])].map((code) => (
-                  <span key={code}>{code.replaceAll("_", " ")}</span>
-                ))}
+                {outstanding(r.fraud_flags, a.reasons).map(
+                  ({ code, action, fields }) => (
+                    <details key={code} className="issue">
+                      <summary>{code.replaceAll("_", " ")}</summary>
+                      <p>{action}</p>
+                      {fields.flatMap((field) =>
+                        sources(pages, field, r.fields[field]).map(
+                          ({ p, f }, n) => (
+                            <button
+                              className="ghost"
+                              key={field + n}
+                              onClick={() => view(p, f.line)}
+                            >
+                              {p.kind} · File {p.ordinal + 1}, p. {p.page} ·{" "}
+                              {field.replaceAll("_", " ")} · {String(f.value)}
+                            </button>
+                          ),
+                        ),
+                      )}
+                      {/bill|amount|item|total|room/.test(code) && (
+                        <button
+                          className="link"
+                          onClick={() => t("Bill lines")}
+                        >
+                          Inspect bill lines
+                        </button>
+                      )}
+                    </details>
+                  ),
+                )}
               </div>
-              {(a.reasons.includes("verify_spelling") || r.fraud_flags.includes("name_age_mismatch")) &&
-                <NameCheck key={job} api={api} pages={pages} job={job} view={view} officer={user!=="sample-viewer"}/>}
+              {(a.reasons.includes("verify_spelling") ||
+                r.fraud_flags.includes("name_age_mismatch")) && (
+                <NameCheck
+                  key={job + a.documents.revision}
+                  revision={a.documents.revision}
+                  api={api}
+                  pages={pages}
+                  job={job}
+                  view={view}
+                  officer={user !== "sample-viewer"}
+                />
+              )}
               {r.fraud_flags.includes("duplicate_bill") && (
                 <p>
                   Check prior submissions and repeated pages before drawing a
@@ -356,7 +406,18 @@ export function Review({
                 ))}
               </div>
               {tab === "Fields" &&
-                Object.entries(r.fields).map(([k, v]) => {
+                Object.entries({
+                  ...r.fields,
+                  ...(pages.some((page) =>
+                    page.fields.some((f) => f.field === "age"),
+                  )
+                    ? {
+                        age:
+                          a.confirmed?.find((c) => c.field === "age")?.value ??
+                          "See document values",
+                      }
+                    : {}),
+                }).map(([k, v]) => {
                   const hits = sources(pages, k, v);
                   return (
                     <article key={k}>
@@ -366,6 +427,11 @@ export function Review({
                           ? rupees(v)
                           : (v ?? "Unavailable")}
                       </strong>
+                      {a.confirmed?.some((c) => c.field === k) && (
+                        <p>
+                          Officer-confirmed evidence · Original readings below
+                        </p>
+                      )}
                       {!hits.length && <p>No linked evidence</p>}
                       {hits.map(({ p, f, match }, n) => (
                         <button
@@ -485,6 +551,7 @@ export function Review({
                 ))}
               {user !== "sample-viewer" &&
                 tab === "Decision" &&
+                !processing(d.history?.[0]?.state) &&
                 (d.reviewed_at ? (
                   <article>
                     <h2>
@@ -518,11 +585,25 @@ export function Review({
                           name_verified: f.has("name_verified"),
                           reason: String(f.get("reason")).trim(),
                         };
-                      if (d?.name_check && ["approve","partial"].includes(action.decision) && !action.name_verified) {
-                        err("Confirm the member identity before approving payment.");
+                      if (
+                        d?.name_check &&
+                        ["approve", "partial"].includes(action.decision) &&
+                        !action.name_verified
+                      ) {
+                        err(
+                          "Confirm the member identity before approving payment.",
+                        );
                         return;
                       }
-                      if (!valid(action, total, (d?.eligible_in_full || d?.name_check) ? r.payable_amount : total)) {
+                      if (
+                        !valid(
+                          action,
+                          total,
+                          d?.eligible_in_full || d?.name_check
+                            ? r.payable_amount
+                            : total,
+                        )
+                      ) {
                         err(
                           "Check the amount against the bill and enter a reason.",
                         );
@@ -552,11 +633,19 @@ export function Review({
                       />
                     </label>
                     <p>
-                      For verified §5.1-only deductions approve the suggested payable amount, otherwise the full bill. Enter a lower positive amount for
-                      partial, or zero for reject. Query holds the claim for
-                      clarification.
+                      For verified §5.1-only deductions approve the suggested
+                      payable amount, otherwise the full bill. Enter a lower
+                      positive amount for partial, or zero for reject. Query
+                      holds the claim for clarification.
                     </p>
-                    {d?.name_check && <label><input type="checkbox" name="name_verified"/> I checked the original name evidence and confirmed the same member. Approval is limited to {rupees(r.payable_amount)}.</label>}
+                    {d?.name_check && (
+                      <label>
+                        <input type="checkbox" name="name_verified" /> I checked
+                        the original name evidence and confirmed the same
+                        member. Approval is limited to{" "}
+                        {rupees(r.payable_amount)}.
+                      </label>
+                    )}
                     <label>
                       Reason for decision
                       <textarea name="reason" required maxLength={500} />
@@ -711,7 +800,10 @@ export function Review({
               disabled={busy}
               onClick={() => {
                 confirmReview(undefined);
-                void save("review", draft);
+                void save("review", {
+                  ...draft,
+                  revision: d?.history?.[0]?.revision ?? 0,
+                });
               }}
             >
               Confirm review

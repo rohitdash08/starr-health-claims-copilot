@@ -1,3 +1,4 @@
+import { Refresh } from "./Refresh";
 import { Batch } from "./Batch";
 import { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
@@ -35,6 +36,7 @@ const brand = (
   </div>
 );
 type Queue = {
+  operator?:boolean;
   flagged: number;
   queries: number;
   rows: Row[];
@@ -205,6 +207,7 @@ function Workspace({
   rows: Queue;
   logout: () => void;
 }) {
+  const [selection, pick] = useState<Record<string, number>>({});
   const [batch, setBatch] = useState(false);
   const demo = user === "sample-viewer";
   const [data, update] = useState(rows),
@@ -289,6 +292,8 @@ function Workspace({
     setPage(1);
   }
   const { rows: visible, counts, average } = data;
+  const selectedRows = visible.filter((r) => r.job in selection);
+  useEffect(()=>pick({}),[page,filter,q,source,order]);
   const avg = average === null ? "—" : duration(Number(average));
   const pages = Math.max(1, Math.ceil(counts[filter] / 12));
   return (
@@ -523,6 +528,19 @@ function Workspace({
                   </button>
                 ))}
               </div>
+              {!demo && (
+                <Refresh
+                  api={api}
+                  labels={selectedRows.map((r) => r.claim_id)}
+                  jobs={Object.fromEntries(
+                    selectedRows.map((r) => [r.job, selection[r.job]]),
+                  )}
+                  done={() => {
+                    pick({});
+                    void refresh();
+                  }}
+                />
+              )}
               {error && !upload && <p role="alert">{error}</p>}
               <div className="scroll">
                 <table>
@@ -547,6 +565,25 @@ function Workspace({
                     {visible.map((r) => (
                       <tr key={r.job} onClick={() => select(r.job)}>
                         <td>
+                          {!demo &&
+                            r.status === "ready" &&
+                            !r.reviewed_at &&
+                            (r.source === "manual" ||
+                              (data.operator && r.source === "sample")) && (
+                              <input
+                                type="checkbox"
+                                aria-label={"Select " + r.claim_id}
+                                checked={r.job in selection}
+                                onClick={(e) => e.stopPropagation()}
+                                onChange={(e) => {
+                                  const next = { ...selection };
+                                  if (e.target.checked)
+                                    next[r.job] = r.revision ?? 0;
+                                  else delete next[r.job];
+                                  pick(next);
+                                }}
+                              />
+                            )}
                           <button className="link">{r.claim_id}</button>
                         </td>
                         <td>
@@ -558,7 +595,9 @@ function Workspace({
                             minute: "2-digit",
                           })}
                         </td>
-                        <td>{r.source === "sample" ? "Challenge" : r.source}</td>
+                        <td>
+                          {r.source === "sample" ? "Challenge" : r.source}
+                        </td>
                         <td>
                           <span
                             className={"badge s" + stages.indexOf(stage(r))}
@@ -566,7 +605,17 @@ function Workspace({
                             {stage(r)}
                           </span>
                         </td>
-                        <td>{r.eligible_in_full ? <><strong>Approve</strong><br/>Eligible amount · §5.1</> : r.decision || "—"}</td>
+                        <td>
+                          {r.eligible_in_full ? (
+                            <>
+                              <strong>Approve</strong>
+                              <br />
+                              Eligible amount · §5.1
+                            </>
+                          ) : (
+                            r.decision || "—"
+                          )}
+                        </td>
                         <td>{r.payable != null ? rupees(r.payable) : "—"}</td>
                         <td>
                           {r.flags?.length ? (
