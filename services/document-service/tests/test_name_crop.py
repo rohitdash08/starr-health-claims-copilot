@@ -55,3 +55,15 @@ def test_vision_only_uses_named_line(monkeypatch: pytest.MonkeyPatch) -> None:
         assert c.post(path + "1").status_code == 404
         assert c.post(path + "0").json() == {"transcription": "Test Person"}
         assert post.await_count == 1
+
+
+def test_vision_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    from uuid import uuid4
+
+    from document_service.evidence import name_read
+
+    monkeypatch.delenv("CLAIMIQ_NAME_MODEL", raising=False)
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(name_read(uuid4(), 0, 1, 0))
+    assert error.value.status_code == 503

@@ -98,7 +98,9 @@ def test_real_reencoded_bill() -> None:
                 ImageDraw.Draw(image).multiline_text(
                     (60, 55),
                     text,
-                    font=ImageFont.truetype("DejaVuSans.ttf", 42),
+                    font=ImageFont.truetype(
+                        os.getenv("M4_TEST_FONT", "DejaVuSans.ttf"), 42
+                    ),
                     fill="black",
                     spacing=20,
                 )
@@ -116,6 +118,13 @@ def test_real_reencoded_bill() -> None:
                     )
                 out = collect(db, job)
                 assert collect(db, job) == out
+                if fmt == "PNG" and not sample:
+                    token = uuid4()
+                    fresh = collect(db, job, fresh=token)
+                    assert fresh["revision"] != out["revision"]
+                    assert fresh["pages"] == out["pages"]
+                    assert collect(db, job, fresh=token) == fresh
+                    assert collect(db, job) == out
                 return set(out["issues"])
 
             assert not any(i.startswith("cross_claim") for i in process("PNG"))

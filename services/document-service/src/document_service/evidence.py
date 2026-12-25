@@ -137,9 +137,14 @@ def preview(job: UUID, ordinal: int, page: int) -> Response:
 
 
 def _read(
-    db: psycopg.Connection, job: UUID, ordinal: int, page: int, sample: bool = False
+    db: psycopg.Connection,
+    job: UUID,
+    ordinal: int,
+    page: int,
+    sample: bool = False,
+    revision: str = REVISION,
 ) -> Record:
-    key = (job, ordinal, page, REVISION)
+    key = (job, ordinal, page, revision)
     saved = db.execute(
         """SELECT evidence FROM app.eval_ocr
            WHERE job=%s AND ordinal=%s AND page=%s AND revision=%s""",
@@ -154,7 +159,8 @@ def _read(
                       VALUES (%s,%s,%s,%s,%s)""",
             (*key, Jsonb(result)),
         )
-        if result["kind"] == "bill":
+        # Keep one canonical fraud index entry per original page.
+        if result["kind"] == "bill" and revision == REVISION:
             for method, value in scoped_keys(result, sample):
                 db.execute(
                     """INSERT INTO app.eval_bill_key
@@ -165,7 +171,7 @@ def _read(
     return result
 
 
-def collect(db: psycopg.Connection, job: UUID) -> Record:
+def collect(db: psycopg.Connection, job: UUID, fresh: UUID | None = None) -> Record:
     # Session lock dies with this dedicated connection. No open transaction during OCR.
     lock = db.execute("SELECT pg_try_advisory_lock(%s)", (job.int >> 65,)).fetchone()
     if not lock or not lock[0]:
@@ -179,9 +185,10 @@ def collect(db: psycopg.Connection, job: UUID) -> Record:
         raise HTTPException(404)
     if sum(count for _, count, _ in docs) > MAX_PAGES:
         raise HTTPException(422, "Excess pages")
+    revision = REVISION if fresh is None else f"{REVISION}:{fresh}"
     sample = docs[0][2]
     pages = [
-        _read(db, job, n, p, sample)
+        _read(db, job, n, p, sample, revision)
         for n, count, _ in docs
         for p in range(1, count + 1)
     ]
@@ -191,17 +198,17 @@ def collect(db: psycopg.Connection, job: UUID) -> Record:
         if page["kind"] != "bill":
             continue
         issues.update(investigate(db, job, page, sample))
-    return {"pages": pages, "issues": sorted(issues), "revision": REVISION}
+    return {"pages": pages, "issues": sorted(issues), "revision": revision}
 
 
 @router.post("/extract/{job}")
-def extract(job: UUID, response: Response) -> Record:
+def extract(job: UUID, response: Response, fresh: UUID | None = None) -> Record:
     response.headers.update(NO_STORE)
     if not _slots.acquire(blocking=False):
         raise HTTPException(503, "OCR at capacity", headers={"Retry-After": "3"})
     try:
         with psycopg.connect(autocommit=True) as db:
-            return collect(db, job)
+            return collect(db, job, fresh)
     except subprocess.SubprocessError as exc:
         raise HTTPException(503, "OCR unavailable") from exc
     except (
@@ -238,7 +245,9 @@ def name_crop(image: Image.Image, box: list[float]) -> str:
 
 
 @router.post("/name-read/{job}/{ordinal}/{page}/{line}")
-async def name_read(job: UUID, ordinal: int, page: int, line: int) -> dict[str, str]:
+async def name_read(
+    job: UUID, ordinal: int, page: int, line: int, revision: str = REVISION
+) -> dict[str, str]:
     import asyncio
 
     import httpx
@@ -254,7 +263,7 @@ async def name_read(job: UUID, ordinal: int, page: int, line: int) -> dict[str, 
             saved = db.execute(
                 """SELECT evidence FROM app.eval_ocr
                WHERE job=%s AND ordinal=%s AND page=%s AND revision=%s""",
-                (job, ordinal, page, REVISION),
+                (job, ordinal, page, revision),
             ).fetchone()
             if not saved or not any(
                 f["field"] == "patient_name" and f["line"] == line
