@@ -86,7 +86,10 @@ def test_real_reencoded_bill() -> None:
             )
 
             def process(
-                fmt: str, hospital: str = "River Clinic", number: str = "RX/22991"
+                fmt: str,
+                hospital: str = "River Clinic",
+                number: str = "RX/22991",
+                sample: bool = False,
             ) -> set[str]:
                 image = Image.new("RGB", (1400, 850), "white")
                 text = "\n".join(
@@ -107,11 +110,19 @@ def test_real_reencoded_bill() -> None:
                     "INSERT INTO app.eval_document VALUES (%s,0,%s,%s,1,%s)",
                     (job, hashlib.sha256(data).hexdigest(), fmt.lower(), data),
                 )
+                if sample:
+                    db.execute(
+                        "UPDATE app.eval_document SET sample=true WHERE job=%s", (job,)
+                    )
                 out = collect(db, job)
                 assert collect(db, job) == out
                 return set(out["issues"])
 
             assert not any(i.startswith("cross_claim") for i in process("PNG"))
+            assert not any(
+                i.startswith("cross_claim") for i in process("PNG", sample=True)
+            )
+            assert "cross_claim_bill_pixels" in process("PNG", sample=True)
             jpeg = process("JPEG")
             assert "cross_claim_bill_pixels" not in jpeg
             assert "cross_claim_bill_invoice" in jpeg
@@ -120,3 +131,12 @@ def test_real_reencoded_bill() -> None:
             collision = process("PNG", "West Hospital")
             assert "verify_invoice_collision" in collision
             assert not any(i.startswith("cross_claim") for i in collision)
+
+
+def test_sample_keys_never_contaminate_evaluation() -> None:
+    from document_service.duplicates import scoped_keys
+
+    sample = scoped_keys(bill(), True)
+    live = scoped_keys(bill(), False)
+    assert live == keys(bill())
+    assert sample and live and sample.isdisjoint(live)

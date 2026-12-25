@@ -33,3 +33,10 @@ CREATE TABLE IF NOT EXISTS app.claim_audit (
  detail jsonb NOT NULL, at timestamptz NOT NULL DEFAULT now()
 );
 REVOKE UPDATE,DELETE ON app.claim_audit FROM claims_app;
+
+CREATE TABLE IF NOT EXISTS app.officer_session (
+    token_hash text PRIMARY KEY,
+    officer text NOT NULL,
+    expires_at timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS officer_session_expiry ON app.officer_session(expires_at);

@@ -79,9 +79,18 @@ def compare(page: Record, prior: Record, method: str) -> str:
     return "verify_invoice_collision"
 
 
-def investigate(db: psycopg.Connection, job: UUID, page: Record) -> set[str]:
+def scoped_keys(page: Record, sample: bool) -> set[tuple[str, str]]:
+    return {
+        ("sample:" + method if sample else method, digest)
+        for method, digest in keys(page)
+    }
+
+
+def investigate(
+    db: psycopg.Connection, job: UUID, page: Record, sample: bool = False
+) -> set[str]:
     signals = set()
-    for method, value in sorted(keys(page)):
+    for method, value in sorted(scoped_keys(page, sample)):
         rows = db.execute(
             """SELECT o.evidence FROM app.eval_bill_key k
             JOIN app.eval_ocr o USING(job,ordinal,page,revision)
@@ -92,5 +101,5 @@ def investigate(db: psycopg.Connection, job: UUID, page: Record) -> set[str]:
         if len(rows) > 20:
             signals.add("verify_bill_similarity")
         for (prior,) in rows[:20]:
-            signals.add(compare(page, prior, method))
+            signals.add(compare(page, prior, method.removeprefix("sample:")))
     return signals
