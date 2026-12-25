@@ -1,0 +1,71 @@
+.claim-help {
+  margin-top: 16px;
+  border-color: #bbdcd9;
+}
+.claim-help > summary {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  background: #effaf8;
+  color: #09645c;
+  padding: 14px 18px;
+}
+.claim-help > summary span {
+  font-size: 12px;
+  color: #455e69;
+  font-weight: 500;
+}
+.claim-help > summary:after {
+  content: "+";
+  font-size: 18px;
+  margin-left: auto;
+}
+.claim-help[open] > summary:after {
+  content: "−";
+}
+.help-body {
+  padding: 16px 18px;
+  overflow-wrap: anywhere;
+}
+.help-body form,
+.help-quick {
+  display: flex;
+  gap: 8px;
+}
+.help-body form input {
+  min-width: 0;
+}
+.help-body form > button {
+  width: auto;
+}
+.help-quick {
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.help-quick button {
+  padding: 7px 10px;
+  font-size: 12px;
+  white-space: normal;
+}
+.help-body p {
+  margin: 8px 0 0;
+}
+.help-turn {
+  border-top: 1px solid #e2e8ef;
+  padding: 12px 0;
+  margin-top: 10px;
+}
+.help-turn article {
+  padding: 12px 14px;
+  background: #f5f8fa;
+  border-radius: 8px;
+  margin-top: 8px;
+}
+.help-turn article p {
+  white-space: pre-wrap;
+  color: #26435b;
+}
+.help-turn .link {
+  padding: 8px 0 0;
+}
