@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import httpx
+
 from check_ready import evaluate
 
 FIELDS = (
@@ -55,6 +56,17 @@ def fraud_metrics(rows):
     }
 
 
+def conflicting_label(record):
+    """Compare the supplied label to the public decision definitions only."""
+    billed, paid = record["total_billed"], record["payable_amount"]
+    return not {
+        "approve": billed == paid > 0,
+        "partial": 0 < paid < billed,
+        "reject": paid == 0,
+        "query": True,
+    }[record["decision"]]
+
+
 def summary(rows):
     successful = [r for r in rows if "seconds" in r]
     gold = [r for r in rows if r["labeled"]]
@@ -68,7 +80,12 @@ def summary(rows):
         counts[actual] = counts.get(actual, 0) + 1
     times = sorted(r["seconds"] for r in successful)
     return {
-        "submitted": len(rows),
+        "submitted": sum(r.get("failure") != "not_attempted" for r in rows),
+        "not_attempted": sum(r.get("failure") == "not_attempted" for r in rows),
+        "gold_definition_conflicts": sum(r.get("gold_conflict", False) for r in gold),
+        "decision_mismatches_at_exact_amount": sum(
+            not r["match"] and r["error_inr"] == 0 for r in valid
+        ),
         "fraud": fraud_metrics(rows),
         "ready_valid": len(successful),
         "failed": len(rows) - len(successful),
@@ -112,12 +129,9 @@ def main():
     if len(ids) != args.count or len(gold) != 20 or not set(gold) <= ids:
         raise SystemExit("Index and gold coverage mismatch")
     inconsistent = sorted(
-        cid
-        for cid, record in gold.items()
-        if record["decision"] == "approve"
-        and record["total_billed"] != record["payable_amount"]
+        cid for cid, record in gold.items() if conflicting_label(record)
     )
-    print("Gold approvals with a different billed and payable amount:", inconsistent)
+    print("Gold decisions inconsistent with public definitions:", inconsistent)
     # An empty list means reviewed and clean. Absence means unlabelled.
     labels = {
         cid: r["fraud_flags"]
@@ -195,11 +209,26 @@ def main():
                 }
             if cid in gold:
                 row["expected_decision"] = gold[cid]["decision"]
+                row["gold_conflict"] = cid in inconsistent
             if cid in labels:
                 row["expected_flags"] = labels[cid]
             rows.append(row)
             print(json.dumps(row), flush=True)
             if len(rows) >= 3 and all("failure" in r for r in rows[-3:]):
+                # Early stopping saves work but must not inflate reported accuracy.
+                for skipped in index[len(rows) :]:
+                    key = skipped["claim_id"]
+                    absent = {
+                        "claim": key,
+                        "labeled": key in gold,
+                        "failure": "not_attempted",
+                    }
+                    if key in gold:
+                        absent["expected_decision"] = gold[key]["decision"]
+                        absent["gold_conflict"] = key in inconsistent
+                    if key in labels:
+                        absent["expected_flags"] = labels[key]
+                    rows.append(absent)
                 break
     report = summary(rows)
     print(json.dumps(report, indent=2))

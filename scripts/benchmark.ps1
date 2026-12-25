@@ -3,10 +3,19 @@ param([Parameter(Mandatory)][string]$Pack,[ValidateSet(20,60)][int]$Count=20,
 [switch]$Bedrock,
 [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9._:-]*$')][string]$Model,
 [string]$InfraEnv='D:\StartUp\ClaimIQ-Platform\.env',
-[string]$SandboxEnv='D:\StartUp\Starr-Health-Claims-Copilot\.env')
+[string]$SandboxEnv='D:\StartUp\Starr-Health-Claims-Copilot\.env',
+[switch]$ReuseLocalModels,
+[switch]$ModelCheckOnly,
+[ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_.-]*$')][string]$ModelVolume='claimiq-pilot_ollama_models')
 $ErrorActionPreference='Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 if ($Bedrock -and $Model) { throw 'Select Bedrock or Ollama, not both' }
+if ($ModelCheckOnly -and !$ReuseLocalModels) { throw '-ModelCheckOnly requires -ReuseLocalModels' }
+if ($ReuseLocalModels -and (!$Model -or $Bedrock)) { throw 'Reuse requires an explicit local -Model' }
+if (!$ReuseLocalModels -and $PSBoundParameters.ContainsKey('ModelVolume')) {
+    throw '-ModelVolume requires -ReuseLocalModels'
+}
+$oldVolume=$env:BENCH_MODEL_VOLUME
 $oldModel=$env:CLAIMIQ_OLLAMA_MODEL
 $oldClaims=$env:BENCH_CLAIMS
 $oldPort=$env:PILOT_PORT
@@ -25,13 +34,32 @@ if ($Bedrock) {
 } else {
     $env:CLAIMIQ_OLLAMA_MODEL=''
 }
-Write-Host "Fresh synthetic test project $project. Network assumption $Network. SOAP lookups enabled."
+$started=$false
 try {
+    if ($ReuseLocalModels) {
+        $env:BENCH_MODEL_VOLUME=$ModelVolume
+        $flags+=@('-f','compose.benchmark.reuse.yaml')
+        docker volume inspect $ModelVolume --format '{{.Name}}' | Out-Null
+        if ($LASTEXITCODE) { throw 'Existing Ollama volume missing. Check -ModelVolume.' }
+        $users=docker ps -q --filter "volume=$ModelVolume"
+        if ($LASTEXITCODE -or $users) { throw 'Cannot confirm an idle model volume. Check Docker and stop its other users first.' }
+    }
     docker @flags config --quiet
     if ($LASTEXITCODE) { throw 'Invalid benchmark config' }
+    if ($ReuseLocalModels) {
+        Write-Host "Checking local inference in $project. No claims or SOAP in this check."
+        $started=$true
+        docker @flags up -d --no-deps --pull never ollama
+        if ($LASTEXITCODE) { throw 'Check cached Ollama image, Compose subpath support and model volume layout.' }
+        Get-Content -Raw scripts/benchmark_model.py | docker @flags run --rm -T --no-deps --pull never model-check
+        if ($LASTEXITCODE) { throw 'Local probe failed. Check cached python:3.12-slim and Ollama logs.' }
+        if ($ModelCheckOnly) { return }
+    }
+    Write-Host "Fresh synthetic test project $project. Network assumption $Network. SOAP lookups enabled."
+    $started=$true
     docker @flags up -d --build
     if ($LASTEXITCODE) { throw 'Startup failed' }
-    if ($Model) {
+    if ($Model -and !$ReuseLocalModels) {
         $available=$false
         foreach ($attempt in 1..45) {
             docker @flags exec -T ollama ollama list 2>$null | Out-Null
@@ -61,11 +89,15 @@ try {
     Get-Content -Raw deploy/audit_run.py | docker @flags exec -T claims /app/.venv/bin/python - $Count $auditMode
     if ($LASTEXITCODE) { throw 'Assessment validation failed' }
 } finally {
-    if ($Bedrock) {
+    if ($started -and $Bedrock) {
         docker @flags rm -s -f policy
     }
-    docker @flags stop
-    Write-Host "Stopped $project. Volumes retained. Review disk usage before repeating."
+    if ($started) {
+        docker @flags stop
+        if ($LASTEXITCODE) { Write-Warning "Check running services in $project" }
+        else { Write-Host "Stopped $project. Volumes retained. Review disk usage before repeating." }
+    }
+    $env:BENCH_MODEL_VOLUME=$oldVolume
     $env:CLAIMIQ_OLLAMA_MODEL=$oldModel
     $env:BENCH_CLAIMS=$oldClaims
     $env:PILOT_PORT=$oldPort
