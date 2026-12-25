@@ -6,9 +6,17 @@ services:
     networks: [backend]
     volumes: [ollama_models:/root/.ollama]
     environment:
+      OLLAMA_NO_CLOUD: "1"
       OLLAMA_NUM_PARALLEL: "1"
-      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_MAX_LOADED_MODELS: "2"
     mem_limit: 2500m
+  document:
+    environment:
+      CLAIMIQ_NAME_MODEL: ${CLAIMIQ_NAME_MODEL:-}
+  claims:
+    environment:
+      CLAIMIQ_POLICY_SEARCH: "true"
+      CLAIMIQ_OLLAMA_MODEL: ${CLAIMIQ_OLLAMA_MODEL:?Select a tested local model}
   policy:
     environment:
       CLAIMIQ_OLLAMA_BASE: http://ollama:11434
