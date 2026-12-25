@@ -12,7 +12,7 @@ The officer experience includes private imports, document previews, line reconci
 
 - Historical pilot using review-v1 reported 60/60 imports, 286/286 matching attachment hashes and 60/60 recommendations with citations and Qwen explanations. Historical 20-case results were extraction micro-F1 0.95, decision accuracy 65%, payable MAE INR 0.107 and 20/20 within INR 1.
 - Current workflow uses review-v1.2. Historical assessments are stale. Eligible-expense approval can differ from a billed-total gold label. Keep disagreements visible and preserve paise.
-- Sprint 2 added isolated benchmark reuse of local models. No fresh score yet. No complete authorized lookup replay was found in .discovery, hosted SOAP residency is unconfirmed and the benchmark references an absent .env.pilot. Keep settlement disabled.
+- Sprint 2 added isolated benchmark reuse of local models. No fresh score yet. No complete authorized lookup replay was found in .discovery, hosted SOAP residency is unconfirmed and .env.pilot has been restored. Keep settlement disabled.
 - Evaluation intake accepts URL strings and Boolean network. Ready polling returns status plus nested result. The archived contract's health-only note and tentative top-level result assumption are outdated relative to code. Five offline benchmark tests passed. The described external live validator is absent. The organizer brief confirms flag-controlled asynchronous POST /api/eval/claims and status_url polling. Sequential hidden submissions, planted fraud and deployed reachability still need external verification. Official approve means full payment and partial means less than billed. The retained eligible-expense interpretation can approve below billed when only contractual exclusions remain.
 
 ## Delivery status
@@ -29,13 +29,21 @@ The officer experience includes private imports, document previews, line reconci
 | G1 · Evaluations | F1, decision, payable error and latency reporting exist. Validate stage coverage and INR cost per claim. |
 | G2 · Auditability | Worker, review, correction and core events exist. Full event coverage needs verification. |
 | Engineering and bonus | Tests, Compose stack and claim-grounded assistant exist. Clean on-prem install and public deployment unverified. Handwritten Hindi support unverified. |
-| Sprint 3 | In progress. Versioned individual and selected reassessment, officer corrections, identity checks, evidence actions and comparison UI are implemented locally. Test PostgreSQL verified populated migration, concurrency, retries, stale fencing and preserved references with simulated downstream services. Chrome verified sign-in, two-claim bulk processing, field correction and history against the actual claims API and isolated PostgreSQL with simulated downstream responses. A separate fixture checked unavailable vision. No pilot migration or refresh. |
+| Sprint 3 | Reviewed and committed by owner. PR opened. Versioned individual and selected reassessment, officer corrections, identity checks, evidence actions and comparison UI are implemented locally. Test PostgreSQL verified populated migration, concurrency, retries, stale fencing and preserved references with simulated downstream services. Chrome verified sign-in, two-claim bulk processing, field correction and history against the actual claims API and isolated PostgreSQL with simulated downstream responses. A separate fixture checked unavailable vision. No pilot migration or refresh. |
 
-## Local verification
+## Sprint 3 verification
 
 - Sequential Python 3.12 checks passed across all six services. 239 tests passed and two opt-in tests skipped. Ruff lint, formatting and strict mypy passed. The isolated pgvector suite subsequently passed with fixture embeddings. Live Ollama assistant testing remains open.
 - Disposable PostgreSQL 16 tests included real Tesseract on generated invoices, duplicate checks, fresh OCR revision reuse, and integration recovery using simulated SOAP. Five offline evaluation tests and 25 frontend tests passed. The TypeScript and Vite production build passed.
 - Apply the additive reassessment section of claims intake.sql under the claims migrator before deploying the new worker and desk. Configure CLAIMIQ_REASSESS_OPERATORS as comma-separated officer IDs for sample or finalized work. Public viewers and evaluation jobs cannot request refresh. Changed OCR anchors fail closed and retain the last result.
+
+## Sprint 4 local verification
+
+- Initial and repeat assessments share identity checks. Material conflicts still require review. OCR revision tesseract-eng-v4 covers grouped amounts and page classification. The workflow label remains review-v1.2, so record the code revision separately for comparisons.
+- Reindex corrected policy excerpts before rollout. Across six topic probes each for Family, Smart and Senior, local all-minilm and pgvector retrieval improved first-place clause matches from 6/18 to 18/18 and top-three matches from 15/18 to 18/18. These probes do not measure claims accuracy.
+- Isolated generated fixtures exercised real OCR, LangGraph, Qwen, officer confirmation, fresh extraction, history, bulk jobs, a retained total mismatch and failure recovery. Two sequential evaluation uploads returned 202 and completed via polling. The repeated bill triggered a duplicate query. Simulated Login and GetPolicy only, zero submission rows. Moondream returned UNKNOWN on real crops and left evidence unchanged.
+- Six service suites passed 260 tests with two optional skips. Ruff, formatting, strict mypy, seven separate pgvector checks, 13 evaluation and benchmark tests, 25 frontend tests and the production build passed.
+- Pilot evaluation and submission disabled. Configure CLAIMIQ_REASSESS_OPERATORS before privileged refresh. Confirm India-only edge handling, processing and log storage for hosted SOAP before running 20 gold cases, then all 60. No fresh dataset scores or pilot changes.
 
 ## Next milestones
 
