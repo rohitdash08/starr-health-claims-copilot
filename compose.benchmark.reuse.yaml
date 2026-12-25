@@ -1,0 +1,36 @@
+# Last overlay for benchmark.ps1 only. Keep runtime keys and state private to
+# this container. Only the models subdirectory of the existing volume is visible.
+services:
+  ollama:
+    pull_policy: never
+    restart: "no"
+    networks: !override [inference]
+    environment:
+      OLLAMA_MODELS: /models
+      OLLAMA_NOPRUNE: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_CONTEXT_LENGTH: "2048"
+    volumes: !override
+      - type: volume
+        source: ollama_models
+        target: /models
+        read_only: true
+        volume:
+          nocopy: true
+          subpath: models
+  policy:
+    networks: [backend, inference]
+  model-check:
+    profiles: [probe]
+    image: python:3.12-slim
+    pull_policy: never
+    networks: [inference]
+    read_only: true
+    command: ["python", "-B", "-", "${CLAIMIQ_OLLAMA_MODEL:?Specify a local model}"]
+networks:
+  inference:
+    internal: true
+volumes:
+  ollama_models:
+    external: true
+    name: ${BENCH_MODEL_VOLUME:?Specify the existing Ollama volume}

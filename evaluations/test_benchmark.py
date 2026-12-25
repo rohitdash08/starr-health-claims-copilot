@@ -29,17 +29,17 @@ def test_no_false_success():
 
 def test_decision_mismatch_and_failure_are_visible():
     rows = [
-        dict(
-            labeled=True,
-            expected_decision="approve",
-            decision="partial",
-            seconds=1,
-            miss=[],
-            match=False,
-            error_inr=0,
-        ),
-        dict(labeled=True, expected_decision="approve", failure="TimeoutError"),
-        dict(labeled=False, decision="query", seconds=1),
+        {
+            "labeled": True,
+            "expected_decision": "approve",
+            "decision": "partial",
+            "seconds": 1,
+            "miss": [],
+            "match": False,
+            "error_inr": 0,
+        },
+        {"labeled": True, "expected_decision": "approve", "failure": "TimeoutError"},
+        {"labeled": False, "decision": "query", "seconds": 1},
     ]
     assert summary(rows)["expected_to_actual"] == {
         "approve": {"partial": 1, "failed": 1}
@@ -60,5 +60,50 @@ def test_fraud_metrics_missing_labels_and_failures():
     )
     assert report["labeled_claims"] == 3
     assert report["failed_labeled"] == 1
-    assert report["micro"] == dict(tp=1, fp=1, fn=1, precision=0.5, recall=0.5, f1=0.5)
+    assert report["micro"] == {
+        "tp": 1,
+        "fp": 1,
+        "fn": 1,
+        "precision": 0.5,
+        "recall": 0.5,
+        "f1": 0.5,
+    }
     assert report["per_flag"]["impossible_dates"]["recall"] == 0
+
+
+def test_contradictory_label_never_rewrites_score():
+    from benchmark import conflicting_label
+
+    assert conflicting_label(
+        {"decision": "approve", "total_billed": 500, "payable_amount": 490}
+    )
+    assert not conflicting_label(
+        {"decision": "query", "total_billed": 500, "payable_amount": 490}
+    )
+    rows = [
+        {
+            "labeled": True,
+            "gold_conflict": True,
+            "seconds": 2,
+            "expected_decision": "approve",
+            "decision": "partial",
+            "error_inr": 0,
+            "match": False,
+            "miss": [],
+        },
+        {
+            "labeled": True,
+            "seconds": 1,
+            "expected_decision": "partial",
+            "decision": "partial",
+            "error_inr": 0,
+            "match": True,
+            "miss": [],
+        },
+        {"labeled": True, "expected_decision": "partial", "failure": "not_attempted"},
+    ]
+    result = summary(rows)
+    assert result["decision_accuracy_including_failures"] == 1 / 3
+    assert result["gold_definition_conflicts"] == 1
+    assert result["decision_mismatches_at_exact_amount"] == 1
+    assert result["submitted"] == 2 and result["not_attempted"] == 1
