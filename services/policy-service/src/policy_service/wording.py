@@ -137,7 +137,12 @@ def _validated(model: str, base: str, quote: str) -> str:
                 "stream": False,
                 "keep_alive": "15m",
                 "format": "json",
-                "options": {"temperature": 0, "num_predict": 320},
+                "options": {
+                    "temperature": 0,
+                    "num_predict": 320,
+                    "num_ctx": 2048,
+                    "num_thread": 2,
+                },
             },
             timeout=httpx.Timeout(90, connect=5),
             trust_env=False,
