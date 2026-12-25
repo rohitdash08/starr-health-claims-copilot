@@ -18,6 +18,10 @@ services:
         volume:
           nocopy: true
           subpath: models
+  document:
+    networks: [backend, inference]
+  claims:
+    networks: [backend, inference]
   policy:
     networks: [backend, inference]
   model-check:
