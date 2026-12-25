@@ -18,6 +18,7 @@ from .assessment import (
     as_date,
     assess,
     clean,
+    exclusions_only,
     explain_assessment,
 )
 
@@ -44,6 +45,13 @@ class State(TypedDict, total=False):
     verified: bool
 
 
+def strip_prefix(name: str) -> str:
+    # Strip formatting only. Never fuzzy-match different name tokens.
+    return re.sub(
+        r"^(?:\d{1,2}|Mr\.?|Mrs\.?|Ms\.?|Dr\.?)\s+", "", name, flags=re.I
+    ).strip(" ,:;|")
+
+
 def evidence(state: State, runtime: Runtime[Review]) -> State:
     ctx = runtime.context
     member = clean(str(ctx.data.policy.get("MemberName") or ""))
@@ -55,8 +63,8 @@ def evidence(state: State, runtime: Runtime[Review]) -> State:
         if f["field"] == "patient_name"
     ]
     possible = len(member.split()) >= 2 and any(
-        re.match(r"^\d{1,2}\s+", name)
-        and clean(name.split(maxsplit=1)[-1]) == member
+        strip_prefix(name) != name
+        and clean(strip_prefix(name)) == member
         and any(other != kind and clean(value) == member for other, value in names)
         for kind, name in names
     )
@@ -81,7 +89,7 @@ def recover(state: State, runtime: Runtime[Review]) -> State:
     count = 0
     for kind, f in entries:
         original = str(f["value"])
-        proposed = re.sub(r"^\d{1,2}\s+", "", original).strip(" ,:;|")
+        proposed = strip_prefix(original)
         if original != proposed and clean(proposed) == member and sources - {kind}:
             f["value"] = proposed
             count += 1
@@ -151,6 +159,8 @@ def verify_result(out: Record, terms: Terms | None) -> list[str]:
         holds.add("policy_unavailable")
     if not lines:
         holds.add("incomplete_bill")
+    elif sum((Decimal(str(row["billed"])) for row in lines), Decimal(0)) != total:
+        holds.add("verify_bill_total")
     if (
         sum((Decimal(str(row["payable"])) for row in lines), Decimal(0)) != paid
         or paid < 0
@@ -179,7 +189,13 @@ def verify_result(out: Record, terms: Terms | None) -> list[str]:
             holds.add("verify_citation")
     if terms and len(cited) != len(out["citations"]):
         holds.add("verify_citation")
-    expected = "reject" if paid == 0 else "partial" if paid < total else "approve"
+    expected = (
+        "reject"
+        if paid == 0
+        else "partial"
+        if paid < total and not exclusions_only(lines, total, paid)
+        else "approve"
+    )
     if not holds and result["decision"] != expected:
         holds.add("verify_decision")
     return sorted(holds)
@@ -194,7 +210,7 @@ def verify(state: State, runtime: Runtime[Review]) -> State:
         out["reasons"] = holds
     ctx.mark("verify_decision")
     out["workflow"] = {
-        "version": "review-v1",
+        "version": "review-v1.2",
         "steps": ctx.steps,
         "corrections": state.get("corrected", 0),
         "outcome": "review" if holds else "checked",

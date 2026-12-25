@@ -72,7 +72,11 @@ def diagnosis_label(text: str) -> str:
 
 
 def resolve(
-    pages: list[Record], policy: Record, issues: set[str], flags: set[str]
+    pages: list[Record],
+    policy: Record,
+    issues: set[str],
+    flags: set[str],
+    age_cutoff: int = 0,
 ) -> Record:
     fields: Record = {}
     found: dict[str, list[str]] = {}
@@ -83,7 +87,7 @@ def resolve(
                 continue
             for f in page["fields"]:
                 name = f["field"]
-                text = str(f["value"]).strip(" |;:")
+                text = str(f["value"] if f["value"] is not None else "").strip(" |;:")
                 if name in ("patient_name", "age") and kind not in (
                     "discharge",
                     "bill",
@@ -153,8 +157,13 @@ def resolve(
     dob = as_date(policy.get("DateOfBirth"))
     if start and dob:
         ages.append(years(dob, start))
+    # A one-year discrepancy can arise on a birthday. Hold a conflicting
+    # co-pay boundary for review without automatically declaring fraud.
+    if ages and age_cutoff and min(ages) < age_cutoff <= max(ages):
+        issues.add("verify_copay_age")
     if ages and max(ages) - min(ages) > 1:
         flags.add("name_age_mismatch")
+
     return fields
 
 
@@ -168,8 +177,11 @@ def eligibility(
     if start < first:
         issues.add("verify_coverage_dates")
         return ""
-    if (start - first).days < 30 and "accident" not in diagnosis:
-        return "3.1"
+    if (start - first).days < 30:
+        if re.search(r"\b(?:no|not|non|without) (?:an? )?accident", diagnosis):
+            issues.add("verify_accident_exception")
+        elif not re.search(r"\baccidents?\b|\baccidental\b", diagnosis):
+            return "3.1"
     if years(first, start) < 2 and re.search(
         r"cataract|inguinal hernia|knee replacement|hysterectomy|kidney stones?",
         diagnosis,
@@ -182,10 +194,16 @@ def eligibility(
     return ""
 
 
+def is_room_charge(label: str) -> bool:
+    # Operating theatre charges are proportionate services under 4.2,
+    # even when the bill calls the theatre an "operating room".
+    return bool(
+        re.search(r"\b(room|icu|intensive care unit)\b", label)
+    ) and not re.search(r"\b(?:operating|operation) room\b", label)
+
+
 def room_ratio(bill: Record, terms: Terms, si: D, nights: int, issues: set[str]) -> D:
-    rooms = [
-        i for i in bill["items"] if re.search(r"\b(room|icu)\b", clean(i["label"]))
-    ]
+    rooms = [i for i in bill["items"] if is_room_charge(clean(i["label"]))]
     if not rooms:
         issues.add("verify_room")
         return D(1)
@@ -197,9 +215,13 @@ def room_ratio(bill: Record, terms: Terms, si: D, nights: int, issues: set[str])
         for row in bill["lines"]
         if re.search(r"\broom\s*:|/day", row["text"], re.I)
     )
-    rate = (
-        terms.icu if "icu" in clean(header + " " + rooms[0]["label"]) else terms.normal
-    )
+    room = clean(header + " " + rooms[0]["label"])
+    if re.search(r"\b(?:non|not) icu\b", room):
+        rate = terms.normal
+    elif re.search(r"\bicu\b|\bintensive care unit\b", room):
+        rate = terms.icu
+    else:
+        rate = terms.normal
     limit = D(rate) if terms.unit == "INR" else D(rate) * si / 100
     match = re.search(r"[x×]\s*(\d{1,3})\b", header, re.I)
     days = int(match[1]) if match else nights
@@ -218,9 +240,13 @@ def classify(label: str, issues: set[str]) -> str:
         label,
     ):
         return "5.1"
-    if re.search(r"\b(room|icu)\b", label):
+    if is_room_charge(label):
         return "4.1"
-    if re.search(r"nursing|doctor|surgeon|anaesthetist|anesthetist|\bot\b", label):
+    if re.search(
+        r"nursing|doctor|surgeon|anaesthetist|anesthetist|\bot\b|"
+        r"\b(?:operation|operating) (?:theatre|theater|room)\b|\bo t\b",
+        label,
+    ):
         return "4.2"
     if not re.search("pharmacy|medicin|implant|consumable|diagnostic", label):
         issues.add("unclassified_item")
@@ -250,7 +276,13 @@ def calculate(
     items = bill["items"]
     total = amount(fields["total_billed"])
     billed = sum((amount(i["amount"]) for i in items), ZERO)
-    if not items or bill.get("reconciliation") == "unknown":
+    if bill.get("reconciliation") == "provisional":
+        issues.add("verify_ocr_amount")
+    if not items or bill.get("reconciliation") not in {
+        "balanced",
+        "review",
+        "provisional",
+    }:
         issues.add("incomplete_bill")
     elif total and total != billed:
         flags.add("total_mismatch")
@@ -340,6 +372,26 @@ def identical_bill_copies(bills: list[Record]) -> bool:
     return all(evidence(page) == evidence(first) for page in bills[1:])
 
 
+def exclusions_only(ledger: list[Record], total: D, payable: D) -> bool:
+    """Payment in full of eligible expenses under the project interpretation of 5.1."""
+    if not ZERO < payable < total:
+        return False
+    billed = paid = ZERO
+    for line in ledger:
+        b, v = D(str(line["billed"])), D(str(line["payable"]))
+        codes = line["clauses"]
+        if b <= ZERO or not codes:
+            return False
+        if codes == ["5.1"]:
+            if v != ZERO:
+                return False
+        elif b != v or not set(codes) <= {"2.1", "4.1", "4.2"}:
+            return False
+        billed += b
+        paid += v
+    return billed == total and paid == payable
+
+
 def assess(data: Submission, terms: Terms | None) -> Record:
     docs = data.documents
     pages = docs["pages"]
@@ -368,7 +420,9 @@ def assess(data: Submission, terms: Terms | None) -> Record:
         flags.add("duplicate_bill")
     if "check_dates" in raw:
         flags.add("impossible_dates")
-    fields = resolve(pages, data.policy, issues, flags)
+    fields = resolve(
+        pages, data.policy, issues, flags, terms.age if terms and terms.copay else 0
+    )
     if len(bills) != 1 and not copies:
         issues.add("verify_bill_count")
     if not any(p["kind"] == "discharge" for p in pages):
@@ -382,11 +436,15 @@ def assess(data: Submission, terms: Terms | None) -> Record:
         decision = "query"
     elif not payable:
         decision = "reject"
-    elif payable < amount(fields["total_billed"]):
+    elif payable < amount(fields["total_billed"]) and not exclusions_only(
+        ledger, amount(fields["total_billed"]), payable
+    ):
         decision = "partial"
     codes = {c for row in ledger for c in row["clauses"]}
     if flags:
         codes.add("7.4")
+    if "verify_accident_exception" in issues:
+        codes.add("3.1")
     if "verify_day_care" in issues:
         codes.add("1.1")
     citations = []
