@@ -414,7 +414,7 @@ def mount(app: FastAPI) -> None:
     ) -> dict[str, str]:
         try:
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(84, connect=4), trust_env=False
+                timeout=httpx.Timeout(280, connect=4), trust_env=False
             ) as client:
                 response = await client.post(
                     service("DOCUMENT")

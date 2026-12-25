@@ -84,11 +84,12 @@ def resolve(
     issues: set[str],
     flags: set[str],
     age_cutoff: int = 0,
-    officer_refresh: bool = False,
 ) -> Record:
     fields: Record = {}
     found: dict[str, list[str]] = {}
     name_sources: list[str] = []
+    uncertain_names: set[tuple[str, str]] = set()
+    reliable_names: set[tuple[str, str]] = set()
     for kind in ("discharge", "bill", "id", "other", "prescription"):
         for page in pages:
             if page["kind"] != kind:
@@ -107,6 +108,18 @@ def resolve(
                 if text:
                     if name == "patient_name":
                         name_sources.append(kind)
+                        line = f.get("line")
+                        lines = page.get("lines", [])
+                        if isinstance(line, int) and 0 <= line < len(lines):
+                            confidence = lines[line].get("confidence")
+                            if isinstance(confidence, (int, float)):
+                                # Match the document service low-confidence boundary.
+                                bucket = (
+                                    uncertain_names
+                                    if confidence < 60 and not f.get("confirmed")
+                                    else reliable_names
+                                )
+                                bucket.add((kind, identity(text)))
                     found.setdefault(name, []).append(text)
     for name in (
         "patient_name",
@@ -131,7 +144,7 @@ def resolve(
             if (
                 re.match(r"^\d{1,2}\s+", names_seen[0])
                 and len(candidate.split()) >= 2
-                and clean(str(policy.get("MemberName") or "")) == clean(candidate)
+                and identity(str(policy.get("MemberName") or "")) == identity(candidate)
                 and any(
                     kind != name_sources[0] and value == candidate
                     for kind, value in zip(name_sources, names_seen, strict=True)
@@ -156,14 +169,7 @@ def resolve(
         names.append(str(member))
     if names:
         for name in names:
-            if not officer_refresh:
-                similarity = SequenceMatcher(None, clean(name), clean(names[0])).ratio()
-                if similarity < 0.8:
-                    flags.add("name_age_mismatch")
-                elif similarity < 1:
-                    issues.add("verify_spelling")
-                continue
-            left, right = identity(name), identity(names[0])
+            left, right = identity(name), identity(str(member or names[0]))
             if left == right and left:
                 continue
             a, b = left.split(), right.split()
@@ -182,6 +188,11 @@ def resolve(
                 flags.add("name_age_mismatch")
             elif similarity < 1:
                 issues.add("verify_spelling")
+    for source, reading in uncertain_names:
+        if reading == identity(str(member or "")) and not any(
+            other != source and value == reading for other, value in reliable_names
+        ):
+            issues.add("verify_spelling")
     ages = [int(n) for n in found.get("age", []) if re.fullmatch("[0-9]{1,3}", n)]
     dob = as_date(policy.get("DateOfBirth"))
     if start and dob:
@@ -224,6 +235,11 @@ def eligibility(
 
 
 def is_room_charge(label: str) -> bool:
+    # ICU can describe the location of a service, not a second rental.
+    if re.search(
+        r"\b(?:icu|intensive care unit) (?:nursing|doctor)\b", label
+    ) and not re.search(r"\b(?:rent|bed|room)\b", label):
+        return False
     # Operating theatre charges are proportionate services under 4.2,
     # even when the bill calls the theatre an "operating room".
     return bool(
@@ -252,7 +268,9 @@ def room_ratio(bill: Record, terms: Terms, si: D, nights: int, issues: set[str])
     else:
         rate = terms.normal
     limit = D(rate) if terms.unit == "INR" else D(rate) * si / 100
-    match = re.search(r"[x×]\s*(\d{1,3})\b", header, re.I)
+    match = re.search(r"\b(\d{1,3})\s*(?:days?|nights?)\b", header, re.I)
+    if not match:
+        match = re.search(r"[x×]\s*(\d{1,3})\b(?![,.]\d|\s*/day)", header, re.I)
     days = int(match[1]) if match else nights
     if days != nights:
         issues.add("verify_room_days")
@@ -455,7 +473,6 @@ def assess(data: Submission, terms: Terms | None) -> Record:
         issues,
         flags,
         terms.age if terms and terms.copay else 0,
-        officer_refresh=docs.get("officer_refresh", False),
     )
     if len(bills) != 1 and not copies:
         issues.add("verify_bill_count")
@@ -534,6 +551,22 @@ def assess(data: Submission, terms: Terms | None) -> Record:
     )
 
 
+# Policy topics only. Never send OCR, patient details or financial amounts to search.
+CLAUSE_TOPICS = {
+    "1.1": "hospitalisation consecutive hours",
+    "1.3": "maximum amount payable in policy year",
+    "2.1": "inpatient medicines implants and diagnostics",
+    "3.1": "initial waiting period for illness and accidents",
+    "3.2": "specific waiting period continuous coverage",
+    "4.1": "room rent limit per day",
+    "4.2": "proportionate deduction nursing charges and surgeon fees",
+    "4.3": "cataract sub-limit per eye",
+    "5.1": "non-payable items admission kit and gloves",
+    "5.2": "excluded cosmetic treatment outside India",
+    "6.1": "co-payment",
+}
+
+
 def explain_assessment(output: Record, terms: Terms, base: str, key: str) -> None:
     """Select one applicable policy tool call. Never send claim data or modify rules."""
     refs = {ref["clause"]: ref for ref in output["citations"]}
@@ -558,6 +591,45 @@ def explain_assessment(output: Record, terms: Terms, base: str, key: str) -> Non
         return
     trace = {"state": "unavailable", "clause": code}
     output["reasoning"] = trace
+    if os.getenv("CLAIMIQ_POLICY_SEARCH") == "true":
+        # Retrieval can support a selected rule but cannot select or change it.
+        trace["retrieval"] = "unavailable"
+        try:
+            response = httpx.post(
+                f"{base}/internal/policy-search",
+                json={
+                    "plan": terms.plan,
+                    "version": terms.version,
+                    "question": CLAUSE_TOPICS[code],
+                },
+                headers={"X-Intake-Key": key},
+                trust_env=False,
+                timeout=24,
+            )
+            response.raise_for_status()
+            rows = response.json()
+            if isinstance(rows, list):
+                trace["retrieval"] = (
+                    "verified"
+                    if any(
+                        isinstance(row, dict)
+                        and all(
+                            row.get(k) == refs[code].get(k)
+                            for k in (
+                                "plan",
+                                "version",
+                                "source",
+                                "page",
+                                "clause",
+                                "quote",
+                            )
+                        )
+                        for row in rows
+                    )
+                    else "no_matching_clause"
+                )
+        except (httpx.HTTPError, ValueError, KeyError):
+            pass
     try:
         response = httpx.get(
             f"{base}/internal/wording/{terms.plan}",

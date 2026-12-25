@@ -87,6 +87,7 @@ def assess(
             if f["value"] != edit["original"]:
                 raise ValueError("Source changed")
             f["value"] = edit["value"]
+            f["confirmed"] = True
             if edit["field"] == "total_billed":
                 docs["issues"].append("verify_ocr_amount")
         if {"admission_date", "discharge_date"} & set(docs["confirmed_fields"]):
