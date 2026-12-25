@@ -35,6 +35,7 @@ services:
       postgres: {condition: service_healthy}
       rabbitmq: {condition: service_healthy}
     volumes:
+      - ./services/policy-service/src/policy_service/vectors.sql:/opt/claimiq/policy.sql:ro
       - ./scripts/pilot.py:/opt/claimiq/pilot.py:ro
       - ./scripts/infrastructure/messaging/broker.py:/opt/claimiq/messaging/broker.py:ro
       - ./services/claims-service/src/claims_service/intake.sql:/opt/claimiq/claims.sql:ro
@@ -43,6 +44,7 @@ services:
     command: [/app/.venv/bin/python, /opt/claimiq/pilot.py, migrate]
     environment:
       <<: *broker
+      POLICY_DB_MIGRATOR_PASSWORD: ${POLICY_DB_MIGRATOR_PASSWORD}
       CLAIMS_DB_MIGRATOR_PASSWORD: ${CLAIMS_DB_MIGRATOR_PASSWORD}
       DOCUMENTS_DB_MIGRATOR_PASSWORD: ${DOCUMENTS_DB_MIGRATOR_PASSWORD}
       INTEGRATION_DB_MIGRATOR_PASSWORD: ${INTEGRATION_DB_MIGRATOR_PASSWORD}
@@ -52,6 +54,7 @@ services:
     ports: ["127.0.0.1:${PILOT_PORT:-8002}:8002"]
     environment:
       <<: [*claims, *services, *core]
+      CLAIMIQ_SAMPLE_VIEWER: ${CLAIMIQ_SAMPLE_VIEWER:-false}
       OFFICER_USERS: ${OFFICER_USERS:?Set officer accounts}
       ENABLE_EVAL_API: ${ENABLE_EVAL_API:-false}
       EVAL_PUBLIC_BASE: ${EVAL_PUBLIC_BASE:-http://127.0.0.1:8002}
@@ -89,6 +92,10 @@ services:
     <<: *service
     build: ./services/policy-service
     environment:
+      PGHOST: postgres
+      PGUSER: policy_app
+      PGDATABASE: claimiq_policy
+      PGPASSWORD: ${POLICY_DB_APP_PASSWORD}
       INTAKE_KEY: ${INTAKE_KEY}
       CLAIMIQ_OLLAMA_MODEL: ${CLAIMIQ_OLLAMA_MODEL:-}
       CLAIMIQ_OLLAMA_BASE: ${CLAIMIQ_OLLAMA_BASE:-http://127.0.0.1:11434}
