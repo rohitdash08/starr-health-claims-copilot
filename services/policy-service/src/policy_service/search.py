@@ -4,6 +4,7 @@ import json
 import logging
 import math
 import os
+import re
 import secrets
 from typing import Any
 
@@ -61,6 +62,24 @@ class Search(BaseModel):
     question: str = Field(min_length=1, max_length=300)
 
 
+def keywords(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", text.casefold())) - {
+        "the",
+        "for",
+        "to",
+        "a",
+        "and",
+        "of",
+        "is",
+        "what",
+        "in",
+        "on",
+        "are",
+        "how",
+        "does",
+    }
+
+
 @router.post("/internal/policy-search", include_in_schema=False)
 def search(
     data: Search, x_intake_key: str = Header(default="")
@@ -84,10 +103,13 @@ def search(
                 """SELECT clause,quote,
                 1-(embedding OPERATOR(public.<=>) %s::public.vector) AS score
                 FROM app.policy_chunks WHERE plan=%s AND version=%s AND model=%s
-                ORDER BY score DESC,clause LIMIT 3""",
+                ORDER BY score DESC,clause""",
                 (vector, data.plan, data.version, MODEL),
             ).fetchall()
-        return [
+        # A plan has twelve curated clauses. Rank the validated set before
+        # truncating so an exact term cannot disappear behind cosine neighbours.
+        query = keywords(data.question)
+        candidates = [
             dict(
                 plan=data.plan,
                 version=data.version,
@@ -98,8 +120,18 @@ def search(
                 score=score,
             )
             for code, text, score in rows
-            if meta["quotes"].get(code) == text and score > 0
+            if meta["quotes"].get(code) == text
+            and (score > 0 or query & keywords(text))
         ]
+        candidates.sort(
+            key=lambda ref: (
+                ref["quote"].casefold() == data.question.strip().casefold(),
+                len(query & keywords(ref["quote"])),
+                ref["score"],
+            ),
+            reverse=True,
+        )
+        return candidates[:3]
     except (psycopg.Error, httpx.HTTPError, ValueError, TypeError, KeyError) as err:
         logging.warning("Policy search unavailable: %s", type(err).__name__)
         raise HTTPException(503, "Policy search unavailable") from err

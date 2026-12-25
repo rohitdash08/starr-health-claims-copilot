@@ -24,7 +24,11 @@ LIMITS = {
 COMMON = {
     "1.1": "at least 24 consecutive hours",
     "1.3": "maximum amount payable in a policy year",
-    "2.1": "subject to the limits in Section 4",
+    "2.1": (
+        "In-patient treatment: room rent, nursing, doctor and surgeon fees, "
+        "OT charges, medicines, implants, consumables and diagnostics incurred "
+        "during hospitalisation, subject to the limits in Section 4."
+    ),
     "3.1": (
         "Expenses for any illness contracted within 30 days of the "
         "first policy start date are not payable. This does not apply "
@@ -35,8 +39,12 @@ COMMON = {
         "hysterectomy and kidney stones is payable only after 24 months "
         "of continuous coverage from the first policy start date."
     ),
-    "4.2": "paid in the same proportion as the room rent "
-    "limit bears to the room rent actually charged",
+    "4.2": "If the insured stays in a room with rent above the limit in 4.1, "
+    "room rent is paid up to the limit, and nursing charges, doctor visit "
+    "charges, surgeon fees, anaesthetist fees and OT charges are paid in "
+    "the same proportion as the room rent "
+    "limit bears to the room rent actually charged. "
+    "Pharmacy, implants, consumables and diagnostics are not reduced.",
     "5.1": (
         "The following are not payable: admission kit, toiletries, "
         "attendant charges, documentation charges, gloves, diet charges "
@@ -180,8 +188,9 @@ def wording(
     unit, normal, icu, cataract, copay, age = LIMITS[plan]
     quotes = {
         **COMMON,
-        "4.1": ROOM[plan],
-        "4.3": f"INR {cataract:,} per eye",
+        "4.1": "Room rent limit. Room rent is payable up to " + ROOM[plan],
+        "4.3": f"Cataract sub-limit. Cataract surgery is paid up to INR {cataract:,} "
+        "per eye, inclusive of all charges, after other deductions.",
         "6.1": COPAY[plan],
     }
     bedrock = os.getenv("CLAIMIQ_BEDROCK") == "true"
