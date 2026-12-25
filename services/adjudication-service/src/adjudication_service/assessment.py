@@ -3,6 +3,7 @@
 import os
 import re
 import secrets
+import unicodedata
 from datetime import date
 from decimal import ROUND_HALF_UP
 from decimal import Decimal as D
@@ -62,6 +63,12 @@ def clean(text: str) -> str:
     return " ".join(re.findall(r"\w+", text.casefold()))
 
 
+def identity(text: str) -> str:
+    normalized = unicodedata.normalize("NFKC", text).casefold().strip()
+    normalized = re.sub(r"^(?:mr|mrs|ms|dr|shri|smt)\.?\s+", "", normalized)
+    return " ".join(re.sub(r"[.,’'‘]", "", normalized).split())
+
+
 def diagnosis_label(text: str) -> str:
     """Separate a terminal ICD-like code from its description. Keep raw evidence."""
     match = re.fullmatch(
@@ -77,6 +84,7 @@ def resolve(
     issues: set[str],
     flags: set[str],
     age_cutoff: int = 0,
+    officer_refresh: bool = False,
 ) -> Record:
     fields: Record = {}
     found: dict[str, list[str]] = {}
@@ -148,8 +156,29 @@ def resolve(
         names.append(str(member))
     if names:
         for name in names:
-            similarity = SequenceMatcher(None, clean(name), clean(names[0])).ratio()
-            if similarity < 0.8:
+            if not officer_refresh:
+                similarity = SequenceMatcher(None, clean(name), clean(names[0])).ratio()
+                if similarity < 0.8:
+                    flags.add("name_age_mismatch")
+                elif similarity < 1:
+                    issues.add("verify_spelling")
+                continue
+            left, right = identity(name), identity(names[0])
+            if left == right and left:
+                continue
+            a, b = left.split(), right.split()
+            similarity = SequenceMatcher(None, left, right).ratio()
+            if (
+                not left
+                or not right
+                or sorted(a) == sorted(b)
+                or len(a) != len(b)
+                or any(
+                    x != y and min(len(x), len(y)) == 1
+                    for x, y in zip(a, b, strict=True)
+                )
+                or similarity < 0.8
+            ):
                 flags.add("name_age_mismatch")
             elif similarity < 1:
                 issues.add("verify_spelling")
@@ -421,7 +450,12 @@ def assess(data: Submission, terms: Terms | None) -> Record:
     if "check_dates" in raw:
         flags.add("impossible_dates")
     fields = resolve(
-        pages, data.policy, issues, flags, terms.age if terms and terms.copay else 0
+        pages,
+        data.policy,
+        issues,
+        flags,
+        terms.age if terms and terms.copay else 0,
+        officer_refresh=docs.get("officer_refresh", False),
     )
     if len(bills) != 1 and not copies:
         issues.add("verify_bill_count")
@@ -431,6 +465,31 @@ def assess(data: Submission, terms: Terms | None) -> Record:
     ledger: list[Record] = []
     if bills:
         payable, ledger = calculate(bills[0], fields, data.policy, terms, issues, flags)
+    if docs.get("officer_refresh"):
+        # A changed OCR result alone cannot clear material fraud evidence.
+        confirmed = set(docs.get("confirmed_fields", []))
+        for previous in set(docs.get("prior_flags", [])) - flags:
+            if previous == "name_age_mismatch" and (
+                confirmed & {"patient_name", "age"}
+                and data.policy.get("MemberName")
+                and data.policy.get("DateOfBirth")
+                and len(
+                    {
+                        p["kind"]
+                        for p in pages
+                        if p["kind"] in {"id", "bill", "discharge"}
+                        and any(f["field"] == "patient_name" for f in p["fields"])
+                    }
+                )
+                >= 2
+            ):
+                continue
+            if previous == "impossible_dates" and confirmed & {
+                "admission_date",
+                "discharge_date",
+            }:
+                continue
+            flags.add(previous)
     decision = "approve"
     if issues or flags:
         decision = "query"

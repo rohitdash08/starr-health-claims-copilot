@@ -329,3 +329,28 @@ def test_numbered_name_keeps_conflicting_id() -> None:
     result = assess(data, terms)["result"]
     assert result["decision"] == "query"
     assert "name_age_mismatch" in result["fraud_flags"]
+
+
+def test_officer_confirmation_does_not_release_independent_holds() -> None:
+    data, terms = fixture()
+    data.documents.update(
+        officer_refresh=True,
+        confirmed_fields=["patient_name", "total_billed"],
+        prior_flags=["total_mismatch", "duplicate_bill", "name_age_mismatch"],
+        issues=["verify_ocr_amount"],
+    )
+    data.documents["pages"][0]["fields"].append(
+        {"field": "patient_name", "value": "Dr. TEST  Person"}
+    )
+    output = assess(data, terms)
+    assert output["result"]["decision"] == "query"
+    assert set(output["result"]["fraud_flags"]) == {"total_mismatch", "duplicate_bill"}
+    assert "verify_ocr_amount" in output["reasons"]
+    assert "verify_spelling" not in output["reasons"]
+
+
+def test_officer_refresh_preserves_age_conflict() -> None:
+    data, terms = fixture()
+    data.documents.update(officer_refresh=True, confirmed_fields=["patient_name"])
+    data.documents["pages"][1]["fields"].append({"field": "age", "value": "28"})
+    assert "name_age_mismatch" in assess(data, terms)["result"]["fraud_flags"]
