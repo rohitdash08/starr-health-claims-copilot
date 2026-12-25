@@ -100,3 +100,9 @@ test("core actions require ownership and a recoverable state", () => {
   for (const state of ["pending", "matched", "unknown", ""])
     assert.equal(coreAction(state, true), null);
 });
+test("approve exactly eligible amount when excluded lines exist", () => {
+  const approve = { decision: "approve", reason: "Clause 5.1", payable_amount: 90 };
+  assert.equal(valid(approve,100,90),true);
+  assert.equal(valid({...approve,payable_amount:100},100,90),false);
+  assert.equal(valid(approve,100),false);
+});

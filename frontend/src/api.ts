@@ -1,5 +1,5 @@
 export function connect(user: string, password: string, logout: () => void) {
-  const authorization = "Basic " + btoa(user + ":" + password);
+  const authorization = user ? "Basic " + btoa(user + ":" + password) : null;
   return async function request<T>(
     path = "",
     body?: unknown,
@@ -7,11 +7,11 @@ export function connect(user: string, password: string, logout: () => void) {
   ): Promise<T> {
     const response = await fetch("/desk" + path, {
       method: body ? "POST" : "GET",
-      credentials: "omit",
+      credentials: user === "sample-viewer" ? "omit" : "same-origin",
       redirect: "error",
       cache: "no-store",
       headers: {
-        Authorization: authorization,
+        ...(authorization ? { Authorization: authorization } : {}),
         ...(body
           ? { "Content-Type": "application/json", "X-ClaimIQ": "desk" }
           : {}),

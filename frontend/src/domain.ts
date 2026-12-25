@@ -1,4 +1,7 @@
 export type Row = {
+  eligible_in_full?: boolean;
+  payable?: string | null;
+  flags?: string[] | null;
   job: string;
   claim_id: string;
   status: string;
@@ -29,8 +32,9 @@ export type Action = {
 };
 export type Detail = Pick<
   Row,
-  "job" | "claim_id" | "source" | "status" | "reviewed_at"
+  "job" | "claim_id" | "source" | "status" | "reviewed_at" | "eligible_in_full"
 > & {
+  name_check?: boolean;
   can_submit: boolean;
   audit: {
     at: string;
@@ -49,6 +53,7 @@ export type Detail = Pick<
       fraud_flags: string[];
     };
     ledger: {
+      clauses?: string[];
       label: string;
       billed: number;
       payable: number;
@@ -94,16 +99,16 @@ export const rupees = (n: unknown) =>
         maximumFractionDigits: 2,
       }).format(Number(n));
 export const paise = (n: number) => Math.round(n * 100);
-export function valid(a: Action, b: number | null) {
+export function valid(a: Action, b: number | null, ceiling = b) {
   const n = a.payable_amount;
   return (
     !!a.reason.trim() &&
     Number.isFinite(n) &&
     n >= 0 &&
     paise(n) / 100 === n &&
-    n <= (b ?? 0) &&
+    n <= (ceiling ?? 0) &&
     ({
-      approve: n === b && n > 0,
+      approve: n === ceiling && n > 0,
       partial: n > 0 && n < (b ?? 0),
       reject: n === 0,
       query: true,

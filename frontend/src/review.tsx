@@ -1,9 +1,12 @@
+import { NameCheck } from "./NameCheck";
+import { Assistant } from "./Assistant";
 import { useEffect, useState, useRef } from "react";
 import { ArrowLeft, ZoomIn, ZoomOut, ScanLine } from "lucide-react";
 import { type Api } from "./api";
 import {
   coreAction,
   type Detail,
+  type Action,
   type Page,
   valid,
   stage,
@@ -117,6 +120,8 @@ export function Review({
 }) {
   const [d, set] = useState<Detail>(),
     [error, err] = useState(""),
+    [draft, confirmReview] = useState<Action>(),
+    [needle, find] = useState(""),
     [tab, t] = useState("Fields"),
     [idx, i] = useState(0),
     [line, l] = useState(-1),
@@ -196,6 +201,28 @@ export function Review({
       )}
       {d && a && r && (
         <>
+          <ol className="journey" aria-label="Claim progress">
+            {[
+              "Received",
+              "Evidence available",
+              "Assessed",
+              "Officer review",
+            ].map((title, n) => (
+              <li
+                key={title}
+                data-done={
+                  n === 1 ? pages.length > 0 : n !== 3 || !!d.reviewed_at
+                }
+              >
+                {n + 1} · {title}
+                {n === 1
+                  ? " (" + pages.length + " pages)"
+                  : n === 3 && d.reviewed_at
+                    ? " complete"
+                    : ""}
+              </li>
+            ))}
+          </ol>
           <section className="panel summary">
             {[
               ["Billed", rupees(total)],
@@ -215,6 +242,12 @@ export function Review({
               </div>
             ))}
           </section>
+          {d?.eligible_in_full && total != null && (
+            <p className="notice">Approved recommendation for all eligible charges.
+              Clause 5.1 excludes {rupees((paise(total)-paise(r.payable_amount))/100)}.
+              Payable: {rupees(r.payable_amount)}. Officer confirmation is required.
+            </p>
+          )}
           {a.evidence_notes?.includes("identical_bill_copies_counted_once") && (
             <p role="status">
               Identical bill copies counted once. All source pages are available
@@ -232,6 +265,8 @@ export function Review({
                   <span key={code}>{code.replaceAll("_", " ")}</span>
                 ))}
               </div>
+              {(a.reasons.includes("verify_spelling") || r.fraud_flags.includes("name_age_mismatch")) &&
+                <NameCheck key={job} api={api} pages={pages} job={job} view={view} officer={user!=="sample-viewer"}/>}
               {r.fraud_flags.includes("duplicate_bill") && (
                 <p>
                   Check prior submissions and repeated pages before drawing a
@@ -288,20 +323,37 @@ export function Review({
               ))}
             </div>
           )}
+          <Assistant
+            api={api}
+            job={job}
+            pages={pages}
+            view={(page, line) => {
+              view(page, line);
+              requestAnimationFrame(() =>
+                document
+                  .querySelector(".evidence")
+                  ?.scrollIntoView({ block: "nearest" }),
+              );
+            }}
+          />
           <div className="split">
             <section className="panel pad">
               <div className="tabs">
-                {["Fields", "Bill lines", "Policy", "History", "Decision"].map(
-                  (s) => (
-                    <button
-                      key={s}
-                      className={tab === s ? "on" : ""}
-                      onClick={() => t(s)}
-                    >
-                      {s}
-                    </button>
-                  ),
-                )}
+                {[
+                  "Fields",
+                  "Bill lines",
+                  "Policy",
+                  "History",
+                  ...(user === "sample-viewer" ? [] : ["Decision"]),
+                ].map((s) => (
+                  <button
+                    key={s}
+                    className={tab === s ? "on" : ""}
+                    onClick={() => t(s)}
+                  >
+                    {s}
+                  </button>
+                ))}
               </div>
               {tab === "Fields" &&
                 Object.entries(r.fields).map(([k, v]) => {
@@ -376,6 +428,12 @@ export function Review({
                 ) : (
                   <p>No citations returned.</p>
                 ))}
+              {tab === "History" && user === "sample-viewer" && (
+                <p>
+                  Officer notes are private. This view shows automated analysis
+                  only.
+                </p>
+              )}
               {tab === "History" && a.workflow && (
                 <article>
                   <b>Automated review · {a.workflow.version}</b>
@@ -425,7 +483,8 @@ export function Review({
                     </details>
                   </article>
                 ))}
-              {tab === "Decision" &&
+              {user !== "sample-viewer" &&
+                tab === "Decision" &&
                 (d.reviewed_at ? (
                   <article>
                     <h2>
@@ -456,24 +515,20 @@ export function Review({
                         action = {
                           decision: String(f.get("decision")),
                           payable_amount: Number(f.get("amount")),
+                          name_verified: f.has("name_verified"),
                           reason: String(f.get("reason")).trim(),
                         };
-                      if (!valid(action, total)) {
+                      if (d?.name_check && ["approve","partial"].includes(action.decision) && !action.name_verified) {
+                        err("Confirm the member identity before approving payment.");
+                        return;
+                      }
+                      if (!valid(action, total, (d?.eligible_in_full || d?.name_check) ? r.payable_amount : total)) {
                         err(
                           "Check the amount against the bill and enter a reason.",
                         );
                         return;
                       }
-                      if (
-                        confirm(
-                          "Record " +
-                            action.decision +
-                            " for " +
-                            rupees(action.payable_amount) +
-                            "? This review is final.",
-                        )
-                      )
-                        void save("review", action);
+                      confirmReview(action);
                     }}
                   >
                     <label>
@@ -497,10 +552,11 @@ export function Review({
                       />
                     </label>
                     <p>
-                      Approve the full bill, enter a lower positive amount for
+                      For verified §5.1-only deductions approve the suggested payable amount, otherwise the full bill. Enter a lower positive amount for
                       partial, or zero for reject. Query holds the claim for
                       clarification.
                     </p>
+                    {d?.name_check && <label><input type="checkbox" name="name_verified"/> I checked the original name evidence and confirmed the same member. Approval is limited to {rupees(r.payable_amount)}.</label>}
                     <label>
                       Reason for decision
                       <textarea name="reason" required maxLength={500} />
@@ -515,6 +571,30 @@ export function Review({
             <section className="panel pad evidence">
               {p ? (
                 <>
+                  <header className="sourcebar">
+                    <h2>Source evidence</h2>
+                    <aside>
+                      <button
+                        className="ghost"
+                        aria-label="Previous page"
+                        disabled={!idx}
+                        onClick={() => view(pages[idx - 1], -1)}
+                      >
+                        ‹
+                      </button>
+                      <span>
+                        {idx + 1} / {pages.length}
+                      </span>
+                      <button
+                        className="ghost"
+                        aria-label="Next page"
+                        disabled={idx >= pages.length - 1}
+                        onClick={() => view(pages[idx + 1], -1)}
+                      >
+                        ›
+                      </button>
+                    </aside>
+                  </header>
                   <select
                     aria-label="Source page"
                     value={idx}
@@ -557,11 +637,28 @@ export function Review({
                   />
                   <details>
                     <summary>OCR transcript</summary>
-                    {p.lines.map((x, n) => (
-                      <button className="link" key={n} onClick={() => l(n)}>
-                        {x.text}
-                      </button>
-                    ))}
+                    <input
+                      type="search"
+                      aria-label="Search transcript"
+                      placeholder="Find text on this page"
+                      value={needle}
+                      onChange={(e) => find(e.target.value)}
+                    />
+                    {!p.lines.some((x) =>
+                      x.text
+                        .toLowerCase()
+                        .includes(needle.trim().toLowerCase()),
+                    ) && <p>No matching text on this page.</p>}
+                    {p.lines.map(
+                      (x, n) =>
+                        x.text
+                          .toLowerCase()
+                          .includes(needle.trim().toLowerCase()) && (
+                          <button className="link" key={n} onClick={() => l(n)}>
+                            {x.text}
+                          </button>
+                        ),
+                    )}
                   </details>
                 </>
               ) : (
@@ -570,6 +667,57 @@ export function Review({
             </section>
           </div>
         </>
+      )}
+      {draft && r && d && (
+        <dialog
+          aria-labelledby="review-title"
+          className="verify"
+          ref={(node) => {
+            if (node && !node.open) node.showModal();
+          }}
+          onCancel={() => confirmReview(undefined)}
+        >
+          <small>FINAL REVIEW</small>
+          <h2 id="review-title">Confirm {d.claim_id}</h2>
+          <p>
+            This saves the review permanently. Sending to the core is a separate
+            step.
+          </p>
+          <article>
+            Recommendation
+            <strong>
+              {r.decision} · {rupees(r.payable_amount)}
+            </strong>
+          </article>
+          <article>
+            Your decision
+            <strong>
+              {draft.decision} · {rupees(draft.payable_amount)}
+            </strong>
+          </article>
+          <p>Reason</p>
+          <b>{draft.reason}</b>
+          {r.fraud_flags.length > 0 && (
+            <p className="notice">
+              Check before saving ·{" "}
+              {r.fraud_flags.map((x) => x.replaceAll("_", " ")).join(", ")}
+            </p>
+          )}
+          <header>
+            <button className="ghost" onClick={() => confirmReview(undefined)}>
+              Edit
+            </button>
+            <button
+              disabled={busy}
+              onClick={() => {
+                confirmReview(undefined);
+                void save("review", draft);
+              }}
+            >
+              Confirm review
+            </button>
+          </header>
+        </dialog>
       )}
       {!a && error && <p role="alert">{error}</p>}
     </>
