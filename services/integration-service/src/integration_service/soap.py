@@ -12,7 +12,7 @@ import httpx
 from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
 
-ENDPOINT = "https://d1zpa9eaxy19y4.cloudfront.net/core"
+ENDPOINT = "https://d1zpa9eaxy19y4.cloudfront.net/"
 ENV = "{http://schemas.xmlsoap.org/soap/envelope/}"
 NS = "{http://starrhealth.example/core/v1}"
 RETRYABLE = {"SESSION_EXPIRED", "SYSTEM_BUSY", "UNAVAILABLE"}

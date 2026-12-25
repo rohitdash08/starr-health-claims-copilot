@@ -54,6 +54,7 @@ def test_session_renew_and_busy() -> None:
     ]
 
     def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/"
         actions.append(request.headers["SOAPAction"])
         return replies.pop(0)
 
@@ -258,6 +259,7 @@ def test_login_timeout_and_expiry_during_write() -> None:
     )
 
     def handle(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/"
         actions.append(request.headers["SOAPAction"])
         if len(actions) == 1:
             raise httpx.ConnectTimeout("offline")
