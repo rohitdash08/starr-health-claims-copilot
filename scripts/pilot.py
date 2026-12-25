@@ -13,7 +13,7 @@ def main():
         import psycopg
 
         root = Path(__file__).parent
-        for db in ("claims", "documents", "integration"):
+        for db in ("claims", "documents", "integration", "policy"):
             with psycopg.connect(
                 host="postgres",
                 dbname="claimiq_" + db,
