@@ -17,9 +17,9 @@ from .assessment import (
     Terms,
     as_date,
     assess,
-    clean,
     exclusions_only,
     explain_assessment,
+    identity,
 )
 
 
@@ -54,7 +54,7 @@ def strip_prefix(name: str) -> str:
 
 def evidence(state: State, runtime: Runtime[Review]) -> State:
     ctx = runtime.context
-    member = clean(str(ctx.data.policy.get("MemberName") or ""))
+    member = identity(str(ctx.data.policy.get("MemberName") or ""))
     names = [
         (page["kind"], str(f["value"]))
         for page in ctx.data.documents["pages"]
@@ -64,8 +64,8 @@ def evidence(state: State, runtime: Runtime[Review]) -> State:
     ]
     possible = len(member.split()) >= 2 and any(
         strip_prefix(name) != name
-        and clean(strip_prefix(name)) == member
-        and any(other != kind and clean(value) == member for other, value in names)
+        and identity(strip_prefix(name)) == member
+        and any(other != kind and identity(value) == member for other, value in names)
         for kind, name in names
     )
     ctx.mark("evidence")
@@ -75,7 +75,7 @@ def evidence(state: State, runtime: Runtime[Review]) -> State:
 def recover(state: State, runtime: Runtime[Review]) -> State:
     """One pass on a private copy. Never change source evidence or resolve by vote."""
     ctx = runtime.context
-    member = clean(str(ctx.data.policy["MemberName"]))
+    member = identity(str(ctx.data.policy["MemberName"]))
     ctx.data = ctx.data.model_copy(deep=True)
     pages = ctx.data.documents["pages"]
     entries = [
@@ -85,12 +85,12 @@ def recover(state: State, runtime: Runtime[Review]) -> State:
         for f in p["fields"]
         if f["field"] == "patient_name"
     ]
-    sources = {kind for kind, f in entries if clean(str(f["value"])) == member}
+    sources = {kind for kind, f in entries if identity(str(f["value"])) == member}
     count = 0
     for kind, f in entries:
         original = str(f["value"])
         proposed = strip_prefix(original)
-        if original != proposed and clean(proposed) == member and sources - {kind}:
+        if original != proposed and identity(proposed) == member and sources - {kind}:
             f["value"] = proposed
             count += 1
     ctx.mark("corroborated_name")

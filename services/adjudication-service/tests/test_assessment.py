@@ -354,3 +354,60 @@ def test_officer_refresh_preserves_age_conflict() -> None:
     data.documents.update(officer_refresh=True, confirmed_fields=["patient_name"])
     data.documents["pages"][1]["fields"].append({"field": "age", "value": "28"})
     assert "name_age_mismatch" in assess(data, terms)["result"]["fraud_flags"]
+
+
+@pytest.mark.parametrize(
+    "label", ["ICU nursing charges", "Intensive care unit doctor visits"]
+)
+def test_icu_services_are_not_rooms(label: str) -> None:
+    data, terms = fixture()
+    bill = data.documents["pages"][0]
+    bill["items"][0]["label"] = "ICU room rent"
+    bill["items"][0]["amount"] = "24000.00"
+    bill["items"][1]["label"] = label
+    bill["items"][1]["amount"] = "7000.01"
+    bill["fields"][0]["value"] = "38100.01"
+    out = assess(data, terms)
+    assert out["ledger"][1]["clauses"] == ["4.2"]
+    assert out["result"]["payable_amount"] == 32833.34
+    assert sum(Decimal(str(r["payable"])) for r in out["ledger"]) == Decimal("32833.34")
+    assert out["result"]["decision"] == "partial"
+
+
+def test_unclassified_amount_still_requires_review() -> None:
+    data, terms = fixture()
+    bill = data.documents["pages"][0]
+    bill["items"][1]["label"] = "Service package"
+    assert "unclassified_item" in assess(data, terms)["reasons"]
+    bill["fields"][0]["value"] = "28100.01"
+    assert "total_mismatch" in assess(data, terms)["result"]["fraud_flags"]
+
+
+@pytest.mark.parametrize("plan", ["SMART", "FAMILY"])
+def test_retrieval_cannot_override_deductions(
+    monkeypatch: pytest.MonkeyPatch, plan: str
+) -> None:
+    from adjudication_service.assessment import explain_assessment
+
+    data, terms = fixture()
+    terms.model_enabled = True
+    output = assess(data, terms)
+    ref = next(c for c in output["citations"] if c["clause"] == "4.2")
+    monkeypatch.setenv("CLAIMIQ_POLICY_SEARCH", "true")
+
+    def search(url: str, **kwargs: Any) -> httpx.Response:
+        assert "Test Person" not in str(kwargs)
+        return httpx.Response(
+            200, json=[{**ref, "plan": plan}], request=httpx.Request("POST", url)
+        )
+
+    def offline(*args: Any, **kwargs: Any) -> None:
+        raise httpx.ReadTimeout("unavailable")
+
+    monkeypatch.setattr(httpx, "post", search)
+    monkeypatch.setattr(httpx, "get", offline)
+    explain_assessment(output, terms, "http://policy", "test")
+    assert output["reasoning"]["retrieval"] == (
+        "verified" if plan == "SMART" else "no_matching_clause"
+    )
+    assert output["result"]["payable_amount"] == 22000
