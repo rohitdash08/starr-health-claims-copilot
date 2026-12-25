@@ -34,6 +34,7 @@ def test_viewer(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
         )
         assert c.post(path + "/submit").status_code == 403
         assert c.get(path + "/core").status_code == 403
+        assert c.post("/desk/reassess", json={}).status_code == 403
         assert not connect.called
         if not enabled:
             assert c.get("/desk/queue").status_code == 403

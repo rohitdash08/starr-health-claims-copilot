@@ -54,6 +54,7 @@ services:
     ports: ["127.0.0.1:${PILOT_PORT:-8002}:8002"]
     environment:
       <<: [*claims, *services, *core]
+      CLAIMIQ_REASSESS_OPERATORS: ${CLAIMIQ_REASSESS_OPERATORS:-}
       CLAIMIQ_SAMPLE_VIEWER: ${CLAIMIQ_SAMPLE_VIEWER:-false}
       OFFICER_USERS: ${OFFICER_USERS:?Set officer accounts}
       ENABLE_EVAL_API: ${ENABLE_EVAL_API:-false}

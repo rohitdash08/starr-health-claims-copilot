@@ -2,6 +2,7 @@
 
 import os
 import time
+from copy import deepcopy
 from typing import Any, Literal
 from uuid import UUID
 
@@ -9,6 +10,8 @@ import httpx
 import psycopg
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
+
+from .revisions import locate
 
 
 class Fields(BaseModel):
@@ -52,9 +55,64 @@ def call(
 
 
 def assess(
-    client: httpx.Client, job: UUID, request: dict[str, Any], last: bool
+    client: httpx.Client,
+    job: UUID,
+    request: dict[str, Any],
+    last: bool,
+    *,
+    prior: dict[str, Any] | None = None,
+    payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    docs = call(client, "DOCUMENT", f"/internal/extract/{job}", {})
+    if prior and payload:
+        raw = prior["documents"]
+        if payload["request"]["scope"] == "full":
+            token = payload["request"]["token"]
+            raw = call(client, "DOCUMENT", f"/internal/extract/{job}?fresh={token}", {})
+        docs = deepcopy(raw)
+        docs["officer_refresh"] = True
+        docs["prior_flags"] = prior["result"]["fraud_flags"]
+        docs["confirmed_fields"] = [edit["field"] for edit in payload["edits"].values()]
+        docs["issues"] = sorted(
+            set(docs.get("issues", []))
+            | {
+                i
+                for i in prior["documents"].get("issues", [])
+                if i.startswith(
+                    ("cross_claim", "repeated_bill", "verify_invoice", "verify_bill")
+                )
+            }
+        )
+        for edit in payload["edits"].values():
+            f = locate(docs, edit)
+            if f["value"] != edit["original"]:
+                raise ValueError("Source changed")
+            f["value"] = edit["value"]
+            if edit["field"] == "total_billed":
+                docs["issues"].append("verify_ocr_amount")
+        if {"admission_date", "discharge_date"} & set(docs["confirmed_fields"]):
+            # Recompute only date conflicts from the overlaid fields. The
+            # adjudicator still checks chronology and birth date independently.
+            dates = {
+                key: {
+                    str(f["value"])
+                    for p in docs["pages"]
+                    for f in p["fields"]
+                    if f["field"] == key and f["value"]
+                }
+                for key in ("admission_date", "discharge_date")
+            }
+            resolved = {
+                "conflict_" + key
+                for key, values in dates.items()
+                if len(values) == 1 and key in docs["confirmed_fields"]
+            }
+            if all(len(values) == 1 for values in dates.values()) and (
+                min(dates["admission_date"]) <= min(dates["discharge_date"])
+            ):
+                resolved.add("check_dates")
+            docs["issues"] = sorted(set(docs["issues"]) - resolved)
+    else:
+        raw = docs = call(client, "DOCUMENT", f"/internal/extract/{job}", {})
     try:
         policy = call(
             client,
@@ -78,7 +136,20 @@ def assess(
     if not policy and result.decision != "query":
         raise ValueError("No policy for decision")
     output["result"] = result.model_dump()
-    output["documents"] = docs
+    output["documents"] = raw
+    if payload:
+        if "policy_unavailable" in output.get("reasons", []):
+            raise ValueError("Policy unavailable")
+        output["confirmed"] = list(payload["edits"].values())
+        output["provenance"] = {
+            "rules": output.get("workflow", {}).get("version"),
+            "extraction": raw.get("revision"),
+            "policy": [
+                {k: ref[k] for k in ("plan", "version", "model") if k in ref}
+                for ref in output.get("citations", [])
+            ],
+            "scope": payload["request"]["scope"],
+        }
     return output
 
 
@@ -120,11 +191,54 @@ def step(client: httpx.Client) -> bool:
     return True
 
 
+def refresh_step(client: httpx.Client) -> bool:
+    with psycopg.connect() as db:
+        row = db.execute("""UPDATE app.reassessment r
+          SET attempts=attempts+1,state='processing',
+          lease_until=now()+interval '15 minutes'
+          WHERE (job,revision)=(SELECT job,revision FROM app.reassessment
+          WHERE state IN ('queued','processing') AND coalesce(lease_until,now())<=now()
+          ORDER BY requested LIMIT 1 FOR UPDATE SKIP LOCKED)
+          RETURNING job,revision,attempts,payload,prior,
+          (SELECT request FROM app.eval_intake e WHERE e.job=r.job)""").fetchone()
+    if not row:
+        return False
+    job, revision, attempt, payload, prior, request = row
+    detail: dict[str, Any] = {"revision": revision, "attempt": attempt}
+    output = None
+    try:
+        output = assess(client, job, request, False, prior=prior, payload=payload)
+        state = "ready"
+    except (httpx.HTTPError, KeyError, ValueError, TypeError, IndexError) as exc:
+        state = "failed" if attempt >= 3 else "processing"
+        detail["error"] = type(exc).__name__
+    with psycopg.connect() as db:
+        changed = db.execute(
+            """UPDATE app.reassessment SET state=%s,
+           lease_until=now()+interval '4 seconds',finished=CASE WHEN %s THEN now() END
+           WHERE job=%s AND revision=%s AND attempts=%s AND state='processing'""",
+            (state, state != "processing", job, revision, attempt),
+        )
+        if changed.rowcount:
+            if output:
+                db.execute(
+                    """UPDATE app.eval_intake SET assessment=%s,ready_at=now()
+                   WHERE job=%s AND source IN ('manual','sample')""",
+                    (Jsonb(output), job),
+                )
+            db.execute(
+                """INSERT INTO app.claim_audit(job,actor,event,detail)
+              VALUES (%s,'assessment-worker',%s,%s)""",
+                (job, "refresh_" + state, Jsonb(detail)),
+            )
+    return True
+
+
 def run() -> None:
     with httpx.Client(timeout=httpx.Timeout(480, connect=5), trust_env=False) as client:
         while True:
             try:
-                if not step(client):
+                if not step(client) and not refresh_step(client):
                     time.sleep(1)
             except psycopg.Error as exc:
                 print("Database unavailable", type(exc).__name__, flush=True)

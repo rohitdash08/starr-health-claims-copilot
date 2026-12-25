@@ -21,6 +21,7 @@ from .assess import call, service
 from .assistant import mount_assistant
 from .coverage import eligible_in_full
 from .intake import Identifier
+from .revisions import Refresh, enqueue
 from .samples import install_samples
 
 
@@ -32,6 +33,7 @@ class Upload(BaseModel):
 
 
 class Action(BaseModel):
+    revision: int = Field(default=0, ge=0)
     decision: Literal["approve", "partial", "reject", "query"]
     payable_amount: float = Field(ge=0, allow_inf_nan=False)
     name_verified: StrictBool = False
@@ -251,6 +253,8 @@ def mount(app: FastAPI) -> None:
             row = db.execute(
                 """WITH selected AS (
               SELECT job,claim_id,status,source,created_at,reviewed_at,
+              coalesce((SELECT max(revision) FROM app.reassessment r
+                  WHERE r.job=eval_intake.job),0) AS revision,
               assessment->'result'->>'decision' AS decision,
               assessment->'result'->>'payable_amount' AS payable,
               assessment->'result'->'fraud_flags' AS flags,
@@ -290,6 +294,9 @@ def mount(app: FastAPI) -> None:
                 ),
             ).fetchone()
             assert row is not None
+            row["operator"] = actor in os.getenv(
+                "CLAIMIQ_REASSESS_OPERATORS", ""
+            ).split(",")
             for entry in row["rows"]:
                 entry["eligible_in_full"] = eligible_in_full(
                     entry.pop("_coverage", None)
@@ -319,9 +326,27 @@ def mount(app: FastAPI) -> None:
         except (httpx.HTTPError, ValueError):
             raise HTTPException(503, "Core status unavailable") from None
 
+    @app.post("/desk/reassess", status_code=202)
+    def reassess(
+        data: Refresh, actor: Annotated[str, Depends(officer)]
+    ) -> dict[str, int]:
+        return enqueue(data, actor)
+
+    @app.get("/desk/reassess/{token}", dependencies=auth)
+    def progress(
+        token: UUID, actor: Annotated[str, Depends(officer)]
+    ) -> list[dict[str, Any]]:
+        with psycopg.connect(row_factory=dict_row) as db:
+            return db.execute(
+                """SELECT job,state,attempts FROM app.reassessment
+                WHERE token=%s AND actor=%s""",
+                (token, actor),
+            ).fetchall()
+
     @app.get("/desk/{job}", dependencies=auth)
     def detail(job: UUID, actor: Annotated[str, Depends(officer)]) -> dict[str, Any]:
         with psycopg.connect(row_factory=dict_row) as db:
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             row = db.execute(
                 """SELECT job,claim_id,status,source,assessment,reviewed_at
                 FROM app.eval_intake WHERE job=%s""",
@@ -344,6 +369,22 @@ def mount(app: FastAPI) -> None:
             if actor == viewer:
                 row["audit"] = []
                 return row
+            row["operator"] = actor in os.getenv(
+                "CLAIMIQ_REASSESS_OPERATORS", ""
+            ).split(",")
+            row["history"] = db.execute(
+                """SELECT revision,previous,actor,requested,finished,state,
+                payload->'request'->>'scope' AS scope,
+                payload->'request'->>'reason' AS reason,
+                payload->'request'->>'trigger' AS trigger,prior->'result' AS before,
+                prior->'workflow'->>'version' AS rules,
+                prior->'documents'->>'revision' AS extraction,
+                prior->'citations' AS citations,payload->'request'->'edit' AS edit,
+                prior->'reasons' AS prior_reasons,
+                payload->'before' AS prior_value
+                FROM app.reassessment WHERE job=%s ORDER BY revision DESC""",
+                (job,),
+            ).fetchall()
             row["audit"] = db.execute(
                 """SELECT actor,event,at,detail FROM app.claim_audit
                 WHERE job=%s ORDER BY id""",
@@ -368,7 +409,9 @@ def mount(app: FastAPI) -> None:
         )
 
     @app.post("/desk/{job}/name-read/{ordinal}/{page}/{line}", dependencies=auth)
-    async def reread(job: UUID, ordinal: int, page: int, line: int) -> dict[str, str]:
+    async def reread(
+        job: UUID, ordinal: int, page: int, line: int, revision: str | None = None
+    ) -> dict[str, str]:
         try:
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(84, connect=4), trust_env=False
@@ -376,6 +419,7 @@ def mount(app: FastAPI) -> None:
                 response = await client.post(
                     service("DOCUMENT")
                     + f"/internal/name-read/{job}/{ordinal}/{page}/{line}",
+                    params={"revision": revision} if revision else {},
                     headers={"X-Intake-Key": os.environ["INTAKE_KEY"]},
                 )
                 response.raise_for_status()
@@ -396,6 +440,13 @@ def mount(app: FastAPI) -> None:
             ).fetchone()
             if not row:
                 raise HTTPException(409, "Already reviewed or not ready")
+            current_revision = db.execute(
+                """SELECT revision,state FROM app.reassessment
+                   WHERE job=%s ORDER BY revision DESC LIMIT 1""",
+                (job,),
+            ).fetchone()
+            if (current_revision or (0, "ready")) != (action.revision, "ready"):
+                raise HTTPException(409, "Refresh the recommendation before review")
             prior = row[0]["result"]
             amount = action.payable_amount
             billed = prior["fields"]["total_billed"] or 0

@@ -40,3 +40,24 @@ CREATE TABLE IF NOT EXISTS app.officer_session (
     expires_at timestamptz NOT NULL
 );
 CREATE INDEX IF NOT EXISTS officer_session_expiry ON app.officer_session(expires_at);
+
+-- Additive migration. Revision zero is snapshotted on the first request.
+CREATE TABLE IF NOT EXISTS app.reassessment (
+ job uuid NOT NULL REFERENCES app.eval_intake(job),
+ revision integer NOT NULL CHECK (revision>0),
+ previous integer NOT NULL CHECK (previous>=0 AND previous<revision),
+ token uuid NOT NULL,
+ actor text NOT NULL,
+ payload jsonb NOT NULL,
+ requested timestamptz NOT NULL DEFAULT now(),
+ prior jsonb NOT NULL,
+ state text NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','processing','ready','failed')),
+ attempts integer NOT NULL DEFAULT 0,
+ lease_until timestamptz,
+ finished timestamptz,
+ PRIMARY KEY(job,revision), UNIQUE(job,token)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_refresh ON app.reassessment(job)
+ WHERE state IN ('queued','processing');
+REVOKE UPDATE, DELETE ON app.reassessment FROM claims_app;
+GRANT SELECT,INSERT,UPDATE(state,attempts,lease_until,finished) ON app.reassessment TO claims_app;
