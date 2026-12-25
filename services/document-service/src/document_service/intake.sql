@@ -31,3 +31,7 @@ CREATE TABLE IF NOT EXISTS app.eval_bill_key (
     FOREIGN KEY (job, ordinal, page, revision)
         REFERENCES app.eval_ocr(job, ordinal, page, revision)
 );
+
+-- Sample evidence must never generate duplicate flags on evaluator claims.
+ALTER TABLE app.eval_document
+    ADD COLUMN IF NOT EXISTS sample boolean NOT NULL DEFAULT false;

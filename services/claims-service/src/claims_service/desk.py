@@ -1,5 +1,6 @@
 """Authenticated synthetic pilot workspace. Manual decisions never edit eval results."""
 
+import hashlib
 import json
 import os
 import secrets
@@ -17,7 +18,10 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, StrictBool
 
 from .assess import call, service
+from .assistant import mount_assistant
+from .coverage import eligible_in_full
 from .intake import Identifier
+from .samples import install_samples
 
 
 class Upload(BaseModel):
@@ -30,30 +34,155 @@ class Upload(BaseModel):
 class Action(BaseModel):
     decision: Literal["approve", "partial", "reject", "query"]
     payable_amount: float = Field(ge=0, allow_inf_nan=False)
+    name_verified: StrictBool = False
     reason: str = Field(min_length=1, max_length=500)
 
 
+def spelling_only(a: dict[str, Any]) -> bool:
+    return (
+        a.get("reasons") == ["verify_spelling"]
+        and a["result"]["decision"] == "query"
+        and not a["result"]["fraud_flags"]
+        and eligible_in_full(
+            {**a, "reasons": [], "result": {**a["result"], "decision": "partial"}}
+        )
+    )
+
+
 def mount(app: FastAPI) -> None:
+    install_samples(app)
     if not os.getenv("OFFICER_USERS"):
         return
     users: dict[str, str] = json.loads(os.environ["OFFICER_USERS"])
     if not users or any(len(p) < 16 for p in users.values()):
         raise ValueError("Configure unique officer passwords of 16+ characters")
 
+    public_samples = os.getenv("CLAIMIQ_SAMPLE_VIEWER") == "true"
+    viewer = "sample-viewer"
+
+    @app.get("/desk/capabilities", include_in_schema=False)
+    def capabilities() -> dict[str, bool]:
+        return {"samples": public_samples}
+
+    cookie = "claimiq_officer"
+
+    def digest(request: Request) -> str:
+        return hashlib.sha256(request.cookies.get(cookie, "").encode()).hexdigest()
+
+    def current(request: Request) -> str:
+        if not request.cookies.get(cookie):
+            raise HTTPException(401)
+        with psycopg.connect(connect_timeout=4) as db:
+            row = db.execute(
+                """SELECT officer FROM app.officer_session
+                WHERE token_hash=%s AND expires_at>now()""",
+                (digest(request),),
+            ).fetchone()
+        if not row or row[0] not in users or row[0] == viewer:
+            raise HTTPException(401)
+        return str(row[0])
+
     def officer(
         request: Request,
-        credentials: Annotated[HTTPBasicCredentials, Depends(HTTPBasic())],
+        credentials: Annotated[
+            HTTPBasicCredentials | None, Depends(HTTPBasic(auto_error=False))
+        ],
     ) -> str:
+        if credentials is None and not request.cookies.get(cookie):
+            raise HTTPException(401)
         if request.method == "POST" and request.headers.get("X-ClaimIQ") != "desk":
             raise HTTPException(403)
+        if credentials is None:
+            if request.headers.get("authorization") or not request.url.path.startswith(
+                "/desk/"
+            ):
+                raise HTTPException(401)
+            return current(request)
         name = credentials.username
+        if name == viewer:
+            if not public_samples:
+                raise HTTPException(403)
+            # Public sample access is a capability, never an officer credential.
+            route = request.scope["route"].path
+            if route == "/desk/queue":
+                return viewer
+            if route not in {
+                "/desk/{job}",
+                "/desk/{job}/{ordinal}/{page}",
+                "/desk/{job}/assist",
+            }:
+                raise HTTPException(403)
+            try:
+                job = UUID(str(request.path_params["job"]))
+            except ValueError:
+                raise HTTPException(404) from None
+            with psycopg.connect() as db:
+                if not db.execute(
+                    "SELECT 1 FROM app.eval_intake WHERE job=%s AND source='sample'",
+                    (job,),
+                ).fetchone():
+                    raise HTTPException(404)
+            return viewer
         if name not in users or not secrets.compare_digest(
             credentials.password.encode(), users[name].encode()
         ):
             raise HTTPException(401, headers={"WWW-Authenticate": "Basic"})
         return name
 
+    @app.post("/desk/session", include_in_schema=False)
+    def sign_in(
+        request: Request, response: Response, actor: Annotated[str, Depends(officer)]
+    ) -> dict[str, str]:
+        if actor == viewer or not request.headers.get("authorization"):
+            raise HTTPException(403)
+        token = secrets.token_urlsafe(32)
+        with psycopg.connect(connect_timeout=4) as db:
+            db.execute(
+                "DELETE FROM app.officer_session WHERE expires_at<=now() "
+                "OR token_hash=%s",
+                (digest(request),),
+            )
+            db.execute(
+                """INSERT INTO app.officer_session(token_hash,officer,expires_at)
+                VALUES(%s,%s,now()+interval '8 hours')""",
+                (hashlib.sha256(token.encode()).hexdigest(), actor),
+            )
+        secure = (
+            os.getenv("EVAL_PUBLIC_BASE", "").startswith("https://")
+            or request.url.scheme == "https"
+            or request.headers.get("x-forwarded-proto") == "https"
+        )
+        response.set_cookie(
+            cookie,
+            token,
+            httponly=True,
+            secure=secure,
+            samesite="strict",
+            path="/desk",
+            max_age=28800,
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return {"user": actor}
+
+    @app.get("/desk/session", include_in_schema=False)
+    def session_info(request: Request, response: Response) -> dict[str, str | None]:
+        response.headers["Cache-Control"] = "no-store"
+        return {"user": current(request) if request.cookies.get(cookie) else None}
+
+    @app.post("/desk/logout", include_in_schema=False)
+    def sign_out(request: Request, response: Response) -> dict[str, bool]:
+        if request.headers.get("X-ClaimIQ") != "desk":
+            raise HTTPException(403)
+        with psycopg.connect(connect_timeout=4) as db:
+            db.execute(
+                "DELETE FROM app.officer_session WHERE token_hash=%s",
+                (digest(request),),
+            )
+        response.delete_cookie(cookie, path="/desk", httponly=True, samesite="strict")
+        return {"signed_out": True}
+
     auth = [Depends(officer)]
+    mount_assistant(app, officer)
 
     @app.get("/", dependencies=auth, include_in_schema=False)
     def desk() -> HTMLResponse:
@@ -109,17 +238,22 @@ def mount(app: FastAPI) -> None:
 
     @app.get("/desk/queue", dependencies=auth)
     def page_queue(
+        actor: Annotated[str, Depends(officer)],
         q: Annotated[str, Query(max_length=128)] = "",
         stage: Annotated[int, Query(ge=0, le=4)] = 0,
         page: Annotated[int, Query(ge=1, le=1000000)] = 1,
         order: Literal["newest", "oldest", "elapsed"] = "newest",
-        source: Literal["all", "manual", "eval"] = "all",
+        source: Literal["all", "manual", "eval", "sample"] = "all",
     ) -> dict[str, Any]:
+        if actor == viewer:
+            source = "sample"
         with psycopg.connect(row_factory=dict_row) as db:
             row = db.execute(
                 """WITH selected AS (
               SELECT job,claim_id,status,source,created_at,reviewed_at,
               assessment->'result'->>'decision' AS decision,
+              assessment->'result'->>'payable_amount' AS payable,
+              assessment->'result'->'fraud_flags' AS flags,
               round(extract(epoch FROM
                  coalesce(reviewed_at,now())-created_at)) AS seconds,
               CASE WHEN reviewed_at IS NOT NULL THEN 3 WHEN status='ready' THEN 1
@@ -135,8 +269,14 @@ def mount(app: FastAPI) -> None:
             SELECT ARRAY[count(*),count(*) FILTER(WHERE bucket=1),
              count(*) FILTER(WHERE bucket=2),count(*) FILTER(WHERE bucket=3),
              count(*) FILTER(WHERE bucket=4)] AS counts,
+             count(*) FILTER(WHERE jsonb_array_length(flags)>0) AS flagged,
+             count(*) FILTER(WHERE decision='query') AS queries,
              round(avg(seconds) FILTER(WHERE bucket=3)) AS average,
-             coalesce((SELECT jsonb_agg(to_jsonb(p)-'bucket') FROM page_rows p),
+             coalesce((SELECT jsonb_agg((to_jsonb(p)-'bucket') ||
+                 jsonb_build_object('_coverage',(
+                  SELECT e.assessment - 'documents' FROM app.eval_intake e
+                  WHERE e.job=p.job AND p.decision='approve')))
+                 FROM page_rows p),
               '[]'::jsonb) AS rows FROM selected""",
                 (
                     source,
@@ -150,6 +290,10 @@ def mount(app: FastAPI) -> None:
                 ),
             ).fetchone()
             assert row is not None
+            for entry in row["rows"]:
+                entry["eligible_in_full"] = eligible_in_full(
+                    entry.pop("_coverage", None)
+                )
             return row
 
     @app.get("/desk/{job}/core", dependencies=auth)
@@ -176,7 +320,7 @@ def mount(app: FastAPI) -> None:
             raise HTTPException(503, "Core status unavailable") from None
 
     @app.get("/desk/{job}", dependencies=auth)
-    def detail(job: UUID) -> dict[str, Any]:
+    def detail(job: UUID, actor: Annotated[str, Depends(officer)]) -> dict[str, Any]:
         with psycopg.connect(row_factory=dict_row) as db:
             row = db.execute(
                 """SELECT job,claim_id,status,source,assessment,reviewed_at
@@ -185,7 +329,21 @@ def mount(app: FastAPI) -> None:
             ).fetchone()
             if not row:
                 raise HTTPException(404)
-            row["can_submit"] = os.getenv("STARR_ENABLE_SUBMIT") == "true"
+            row["eligible_in_full"] = (
+                eligible_in_full(row.get("assessment"))
+                and row["assessment"]["result"]["decision"] == "approve"
+            )
+            row["name_check"] = bool(
+                actor != viewer
+                and row.get("assessment")
+                and spelling_only(row["assessment"])
+            )
+            row["can_submit"] = (
+                row["source"] == "manual" and os.getenv("STARR_ENABLE_SUBMIT") == "true"
+            )
+            if actor == viewer:
+                row["audit"] = []
+                return row
             row["audit"] = db.execute(
                 """SELECT actor,event,at,detail FROM app.claim_audit
                 WHERE job=%s ORDER BY id""",
@@ -209,27 +367,55 @@ def mount(app: FastAPI) -> None:
             headers={"Cache-Control": "no-store"},
         )
 
+    @app.post("/desk/{job}/name-read/{ordinal}/{page}/{line}", dependencies=auth)
+    async def reread(job: UUID, ordinal: int, page: int, line: int) -> dict[str, str]:
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(84, connect=4), trust_env=False
+            ) as client:
+                response = await client.post(
+                    service("DOCUMENT")
+                    + f"/internal/name-read/{job}/{ordinal}/{page}/{line}",
+                    headers={"X-Intake-Key": os.environ["INTAKE_KEY"]},
+                )
+                response.raise_for_status()
+                return {"transcription": str(response.json()["transcription"])}
+        except (httpx.HTTPError, ValueError, KeyError):
+            raise HTTPException(503, "Check the source image manually") from None
+
     @app.post("/desk/{job}/review")
     def review(
         job: UUID, action: Action, actor: Annotated[str, Depends(officer)]
     ) -> dict[str, bool]:
         with psycopg.connect() as db:
             row = db.execute(
-                """SELECT assessment->'result' FROM app.eval_intake
+                """SELECT assessment FROM app.eval_intake
                 WHERE job=%s AND status='ready' AND reviewed_at IS NULL
                 FOR UPDATE""",
                 (job,),
             ).fetchone()
             if not row:
                 raise HTTPException(409, "Already reviewed or not ready")
-            prior = row[0]
+            prior = row[0]["result"]
             amount = action.payable_amount
             billed = prior["fields"]["total_billed"] or 0
+            spelling = spelling_only(row[0])
+            if (
+                spelling
+                and action.decision in {"approve", "partial"}
+                and not action.name_verified
+            ):
+                raise HTTPException(422, "Confirm identity before paying")
+            ceiling = (
+                prior["payable_amount"]
+                if spelling or eligible_in_full(row[0])
+                else billed
+            )
             if (
                 not action.reason.strip()
-                or amount > billed
+                or amount > ceiling
                 or (action.decision == "reject" and amount != 0)
-                or (action.decision == "approve" and (amount != billed or amount == 0))
+                or (action.decision == "approve" and (amount != ceiling or amount == 0))
                 or (action.decision == "partial" and not 0 < amount < billed)
             ):
                 raise HTTPException(422, "Check reason and amount against billed total")
