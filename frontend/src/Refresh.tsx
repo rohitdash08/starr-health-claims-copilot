@@ -1,0 +1,345 @@
+import { useEffect, useRef, useState } from "react";
+import type { Api } from "./api";
+import { paise, rupees, type Detail, type Page } from "./domain";
+
+export type Correction = {
+  ordinal: number;
+  page: number;
+  line: number;
+  field: string;
+  value: string;
+  original?: unknown;
+};
+type Result = NonNullable<Detail["assessment"]>["result"];
+export type Revision = {
+  revision: number;
+  previous: number;
+  reason: string;
+  actor: string;
+  requested: string;
+  state: string;
+  scope: string;
+  trigger: string;
+  before: Result;
+  rules?: string;
+  extraction?: string;
+  edit?: Correction;
+  prior_value?: unknown;
+  prior_reasons?: string[];
+  citations?: { version?: string; model?: string }[];
+};
+export const active = (state?: string) =>
+  state === "queued" || state === "processing";
+
+export function Refresh({
+  api,
+  labels,
+  jobs,
+  done,
+  detail,
+  view,
+}: {
+  api: Api;
+  jobs: Record<string, number>;
+  done: () => void;
+  detail?: Detail;
+  view?: (page: Page, line: number) => void;
+  labels?: string[];
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [busy, setBusy] = useState(false),
+    [message, report] = useState(""),
+    [token, setToken] = useState(""),
+    [index, choose] = useState(-1);
+  const history = detail?.history ?? [],
+    latest = history[0],
+    a = detail?.assessment;
+  const count = Object.keys(jobs).length;
+  const allowed =
+    !detail ||
+    (detail.source === "manual" && !detail.reviewed_at) ||
+    detail.operator;
+  const entries = (a?.documents.pages ?? []).flatMap((p) =>
+    p.fields
+      .filter(
+        (f) =>
+          [
+            "age",
+            "patient_name",
+            "admission_date",
+            "discharge_date",
+            "diagnosis",
+            "total_billed",
+          ].includes(f.field) && p.lines[f.line],
+      )
+      .map((f) => ({ p, f })),
+  );
+  const selected = entries[index];
+  const finish = useRef(done);
+  finish.current = done;
+  useEffect(() => {
+    if (!token) return;
+    let live = true,
+      timer: number;
+    async function poll() {
+      try {
+        const rows = await api<{ state: string }[]>("/reassess/" + token);
+        if (!live) return;
+        const failed = rows.filter((x) => x.state === "failed").length,
+          complete = rows.filter((x) => !active(x.state)).length;
+        report(
+          complete +
+            " of " +
+            rows.length +
+            " processed · " +
+            failed +
+            " failed",
+        );
+        if (complete === rows.length) {
+          setToken("");
+          finish.current();
+          return;
+        }
+      } catch {
+        if (live) report("Progress unavailable. Retrying…");
+      }
+      if (live) timer = window.setTimeout(poll, 3000);
+    }
+    void poll();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [api, token]);
+  return (
+    <section className="refresh-panel">
+      {allowed && (
+        <button
+          disabled={!count || busy || !!token || active(latest?.state)}
+          onClick={() => {
+            dialog.current?.querySelector("form")?.reset();
+            report("");
+            choose(-1);
+            dialog.current?.showModal();
+          }}
+        >
+          {detail ? "Reassess or correct" : "Reassess selected (" + count + ")"}
+        </button>
+      )}
+      <span role="status">{message}</span>
+      {latest && (
+        <p role="status">
+          Revision {latest.revision} · {latest.state}{" "}
+          {latest.state === "failed" &&
+            "· Previous recommendation retained. Check evidence before retrying."}
+        </p>
+      )}
+      {a?.confirmed?.map((c) => (
+        <p key={JSON.stringify(c)}>
+          Officer confirmed · File {c.ordinal + 1}, p. {c.page} ·{" "}
+          {c.field.replaceAll("_", " ")} · {String(c.original)} →{" "}
+          <strong>{c.value}</strong>
+        </p>
+      ))}
+      {a && history.length > 0 && (
+        <details>
+          <summary>Recommendation history ({history.length})</summary>
+          {history.map((h, i) => {
+            const next = i === 0 ? a.result : history[i - 1].before;
+            const diff =
+              paise(next.payable_amount) - paise(h.before.payable_amount);
+            return (
+              <article key={h.revision}>
+                <strong>
+                  v{h.previous} → v{h.revision} · {h.state}
+                </strong>
+                <p>
+                  {h.trigger} · {h.scope} · {h.actor} ·{" "}
+                  {new Date(h.requested).toLocaleString()}
+                </p>
+                <p>{h.reason}</p>
+                <p>
+                  Prior checks ·{" "}
+                  {h.prior_reasons?.join(", ") || "None recorded"}
+                </p>
+                <p>
+                  {[
+                    ...new Set(
+                      h.citations
+                        ?.flatMap((c) => [c.version, c.model])
+                        .filter(Boolean),
+                    ),
+                  ].join(" · ")}
+                </p>
+                {h.state === "ready" &&
+                  Object.entries(h.before.fields)
+                    .filter(([key, value]) => value !== next.fields[key])
+                    .map(([key, value]) => (
+                      <p key={key}>
+                        {key.replaceAll("_", " ")} ·{" "}
+                        {String(value ?? "Missing")} →{" "}
+                        {String(next.fields[key] ?? "Missing")}
+                      </p>
+                    ))}
+                {h.edit && (
+                  <p>
+                    {h.edit.field} · {String(h.prior_value)} → {h.edit.value}
+                  </p>
+                )}
+                <p>
+                  {h.rules} · {h.extraction} · {h.before.decision}{" "}
+                  {rupees(h.before.payable_amount)}
+                  {h.state === "ready" && (
+                    <>
+                      {" "}
+                      → {next.decision} {rupees(next.payable_amount)} (Δ{" "}
+                      {rupees(diff / 100)})
+                    </>
+                  )}
+                </p>
+                {h.state === "ready" && (
+                  <p>
+                    Flags · {h.before.fraud_flags.join(", ") || "None"} →{" "}
+                    {next.fraud_flags.join(", ") || "None"}
+                  </p>
+                )}
+              </article>
+            );
+          })}
+        </details>
+      )}
+      <dialog ref={dialog} aria-label="Reassess recommendations">
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const data = new FormData(e.currentTarget);
+            const reason = String(data.get("reason")).trim();
+            if (!reason || busy) return;
+            const id = crypto.randomUUID();
+            const edit = selected
+              ? {
+                  field: selected.f.field,
+                  line: selected.f.line,
+                  page: selected.p.page,
+                  ordinal: selected.p.ordinal,
+                  value: data.get("value"),
+                }
+              : null;
+            setBusy(true);
+            report("");
+            try {
+              await api("/reassess", {
+                token: id,
+                jobs,
+                reason,
+                edit,
+                scope: data.get("scope"),
+                finalized: data.has("finalized"),
+              });
+              dialog.current?.close();
+              setToken(id);
+              report("Queued");
+              if (detail) finish.current();
+            } catch (error) {
+              report((error as Error).message);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          {labels && <p>Selected claims · {labels.join(", ")}</p>}
+          <h2>Reassess {detail?.claim_id ?? count + " selected claims"}</h2>
+          <p>
+            Previous results and officer decisions remain available. No core
+            submission will be sent.
+          </p>
+          <label>
+            Scope
+            <select name="scope">
+              <option value="adjudication">Use existing evidence</option>
+              <option value="full">Run fresh OCR and adjudicate</option>
+            </select>
+          </label>
+          {detail && (
+            <label>
+              Evidence
+              <select
+                value={index}
+                onChange={(e) => choose(Number(e.target.value))}
+              >
+                <option value={-1}>No correction</option>
+                {entries.map(({ p, f }, i) => (
+                  <option key={i} value={i}>
+                    {p.kind} · File {p.ordinal + 1}, p. {p.page} ·{" "}
+                    {f.field.replaceAll("_", " ")} · {String(f.value)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {selected && (
+            <>
+              <button
+                className="link"
+                type="button"
+                onClick={() => {
+                  view?.(selected.p, selected.f.line);
+                  dialog.current?.close();
+                }}
+              >
+                Inspect original line · {selected.p.lines[selected.f.line].text}
+              </button>
+              <label>
+                Officer-confirmed value
+                <input
+                  key={index}
+                  name="value"
+                  required
+                  maxLength={300}
+                  defaultValue={String(selected.f.value ?? "")}
+                  type={selected.f.field.endsWith("_date") ? "date" : "text"}
+                />
+              </label>
+              {selected.f.field === "total_billed" && (
+                <p>
+                  Enter rupees with up to two decimal places. Bill verification
+                  remains required.
+                </p>
+              )}
+            </>
+          )}
+          <label>
+            Reason
+            <textarea
+              required
+              name="reason"
+              maxLength={500}
+              onChange={(e) =>
+                e.target.setCustomValidity(
+                  e.target.value.trim() ? "" : "Enter a reason",
+                )
+              }
+            />
+          </label>
+          {detail?.reviewed_at && (
+            <label>
+              <input type="checkbox" required name="finalized" /> I authorize
+              reassessment of this finalized claim.
+            </label>
+          )}
+          <p role="alert">{message}</p>
+          <button
+            type="button"
+            className="ghost"
+            onClick={() => dialog.current?.close()}
+          >
+            Cancel
+          </button>
+          <button disabled={busy}>
+            {busy ? "Queuing…" : "Confirm reassessment"}
+          </button>
+        </form>
+      </dialog>
+    </section>
+  );
+}

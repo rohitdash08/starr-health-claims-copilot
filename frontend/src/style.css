@@ -806,3 +806,15 @@ pre {
 .batch {
   overflow-wrap: anywhere;
 }
+
+.issue { flex: 1 1 18rem; min-width: 0; padding: .65rem; background: #fff; border: 1px solid #ddd6be; border-radius: .5rem; overflow-wrap: anywhere; }
+.issue summary { cursor: pointer; font-weight: 650; text-transform: capitalize; }
+.issue button { white-space: normal; height: auto; margin: .25rem; }
+
+.refresh-panel { background:white; padding:1rem; margin-block:1rem; border:1px solid #cbd7e6; border-radius:.75rem; overflow-wrap:anywhere; }
+.refresh-panel summary {cursor:pointer; margin-top:.8rem; font-weight:600}
+.refresh-panel dialog {width:min(32rem,94vw); max-height:90dvh; overflow:auto}
+.refresh-panel label {display:block; margin:.85rem 0}
+.refresh-panel :is(textarea,select,input:not([type=checkbox])) {display:block; width:100%; margin-top:.4rem; padding:.6rem}
+.refresh-panel button {margin:.3rem;white-space:normal;height:auto}
+table input[type=checkbox],.refresh-panel input[type=checkbox] {width:1rem;height:1rem;vertical-align:middle;margin-right:.65rem}

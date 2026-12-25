@@ -101,8 +101,25 @@ test("core actions require ownership and a recoverable state", () => {
     assert.equal(coreAction(state, true), null);
 });
 test("approve exactly eligible amount when excluded lines exist", () => {
-  const approve = { decision: "approve", reason: "Clause 5.1", payable_amount: 90 };
-  assert.equal(valid(approve,100,90),true);
-  assert.equal(valid({...approve,payable_amount:100},100,90),false);
-  assert.equal(valid(approve,100),false);
+  const approve = {
+    decision: "approve",
+    reason: "Clause 5.1",
+    payable_amount: 90,
+  };
+  assert.equal(valid(approve, 100, 90), true);
+  assert.equal(valid({ ...approve, payable_amount: 100 }, 100, 90), false);
+  assert.equal(valid(approve, 100), false);
+});
+
+import { outstanding } from "../src/domain.ts";
+test("independent identity and financial checks retain source fields", () => {
+  const checks = outstanding(
+    ["total_mismatch"],
+    ["verify_spelling", "total_mismatch", "unclassified_item"],
+  );
+  assert.deepEqual(
+    checks.map((c) => c.fields),
+    [["total_billed"], ["patient_name"], ["total_billed"]],
+  );
+  assert.match(checks[2].action, /charge/);
 });

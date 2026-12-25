@@ -1,4 +1,6 @@
+import type { Revision, Correction } from "./Refresh";
 export type Row = {
+  revision?:number;
   eligible_in_full?: boolean;
   payable?: string | null;
   flags?: string[] | null;
@@ -34,6 +36,8 @@ export type Detail = Pick<
   Row,
   "job" | "claim_id" | "source" | "status" | "reviewed_at" | "eligible_in_full"
 > & {
+  history?:Revision[];
+  operator?:boolean;
   name_check?: boolean;
   can_submit: boolean;
   audit: {
@@ -46,6 +50,7 @@ export type Detail = Pick<
     };
   }[];
   assessment: null | {
+    confirmed?:Correction[];
     result: {
       fields: Record<string, string | number | null>;
       decision: string;
@@ -69,7 +74,7 @@ export type Detail = Pick<
       quote: string;
       explanation?: string;
     }[];
-    documents: { pages: Page[] };
+    documents: { pages: Page[]; revision?:string };
     reasons: string[];
     evidence_notes?: string[];
     workflow?: {
@@ -240,4 +245,59 @@ export function coreAction(state: string, owner: boolean) {
     default:
       return null;
   }
+}
+
+export function outstanding(flags: string[], reasons: string[]) {
+  return [...new Set([...flags, ...reasons])].map((code) => {
+    const field = code.replace(/^(missing|conflicting)_/, "");
+    const checks: Record<string, [string, string[]]> = {
+      verify_spelling: [
+        "Compare each spelling with the member record. Confirm against the original image before correcting OCR.",
+        ["patient_name"],
+      ],
+      name_age_mismatch: [
+        "Compare identity and age at admission with the member record. Escalate unexplained differences even if a second reading agrees.",
+        ["patient_name", "age"],
+      ],
+      verify_copay_age: [
+        "Check date of birth and age at admission against the co-pay clause.",
+        ["age", "admission_date"],
+      ],
+      total_mismatch: [
+        "Reconcile every charge with the printed total. Request an itemised bill if the difference remains.",
+        ["total_billed"],
+      ],
+      unclassified_item: [
+        "Inspect charge descriptions in Bill lines and verify coverage against the policy. Request a breakdown for ambiguous charges.",
+        ["total_billed"],
+      ],
+      policy_unavailable: [
+        "Obtain the policy record before reassessing coverage.",
+        [],
+      ],
+      missing_discharge_summary: [
+        "Request a discharge summary from the hospital.",
+        [],
+      ],
+    };
+    const [action, fields] =
+      checks[code] ??
+      (/date|day_care|room_days/.test(code)
+        ? [
+            "Compare admission and discharge dates across the bill and discharge summary.",
+            ["admission_date", "discharge_date"],
+          ]
+        : /bill|amount|room|total|invoice/.test(code)
+          ? [
+              "Inspect the original bill and itemised charges. Request clarification for unsupported amounts.",
+              ["total_billed"],
+            ]
+          : [
+              "Verify the source for " +
+                field.replaceAll("_", " ") +
+                ". Request supporting evidence if missing or inconsistent.",
+              [field],
+            ]);
+    return { code, action, fields };
+  });
 }
