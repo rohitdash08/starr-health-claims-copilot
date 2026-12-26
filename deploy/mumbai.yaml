@@ -45,7 +45,7 @@ Resources:
       LaunchTemplate:
         LaunchTemplateId: !Ref Launch
         Version: !GetAtt Launch.LatestVersionNumber
-      InstanceType: t3.large
+      InstanceType: t3a.large
       ImageId: !Ref Ubuntu
       KeyName: !Ref KeyName
       SecurityGroupIds: [!Ref Firewall]
