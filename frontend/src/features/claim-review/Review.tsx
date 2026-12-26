@@ -1,0 +1,918 @@
+import { processingLabel } from "../claim-intake/submission";
+import { ClaimSummary, Ledger } from "./Presentation";
+import { Boundary, Loading } from "../../components/ui";
+import {
+  Refresh,
+  type CorrectionForm,
+  active as processing,
+} from "../reassessment/Refresh";
+import { NameCheck } from "../documents/NameCheck";
+import { lazy } from "react";
+import { useEffect, useState, useRef } from "react";
+import { ArrowLeft, ScanLine } from "lucide-react";
+import { type Api } from "../../services/api";
+import {
+  readable,
+  mayReassess,
+  coreAction,
+  type Detail,
+  type Action,
+  type Page,
+  valid,
+  stage,
+  sources,
+  reviewTasks,
+  outstanding,
+  invoiceChecks,
+  reviewSummary,
+  rupees,
+} from "../claims/domain";
+const Evidence = lazy(() => import("../documents/Evidence"));
+const Assistant = lazy(() =>
+  import("../assistant/Assistant").then((m) => ({ default: m.Assistant })),
+);
+export function Review({
+  api,
+  job,
+  user,
+  back,
+}: {
+  api: Api;
+  job: string;
+  user: string;
+  back: () => void;
+}) {
+  const [d, set] = useState<Detail>(),
+    [error, err] = useState(""),
+    [draft, confirmReview] = useState<Action>(),
+    [assistant, showAssistant] = useState(false),
+    [tab, t] = useState("Checks"),
+    [idx, i] = useState(0),
+    [line, l] = useState(-1),
+    [busy, wait] = useState(false),
+    [revision, bump] = useState(0),
+    [sent, lock] = useState(false);
+  const corrections = useRef<CorrectionForm>(null);
+  const path = "/" + job;
+  const demo = user === "sample-viewer";
+  const openTab = (tab: string, clause?: string) => {
+    const column = document.querySelector(".review-column");
+    if (column && column.getBoundingClientRect().top < 0)
+      column.scrollIntoView({ block: "start" });
+    t(tab);
+    requestAnimationFrame(() => {
+      const el = clause ? document.getElementById("clause-" + clause) : null;
+      if (el instanceof HTMLDetailsElement) el.open = true;
+      (el || document.querySelector(".detail-tabs"))?.scrollIntoView({
+        block: "nearest",
+      });
+    });
+  };
+  useEffect(() => {
+    let active = true,
+      timer: number;
+    const controller = new AbortController();
+    async function read() {
+      try {
+        const data = await api<Detail>(path, undefined, false, {
+          signal: controller.signal,
+        });
+        if (!active) return;
+        set(data);
+        i((index) =>
+          index < (data.assessment?.documents.pages.length ?? 0) ? index : 0,
+        );
+        if (
+          !data.assessment?.reasons.length &&
+          !data.assessment?.result.fraud_flags.length
+        ) {
+          t((current) => (current === "Checks" ? "Bill lines" : current));
+        }
+        err("");
+        if (processing(data.status) || processing(data.history?.[0]?.state))
+          timer = window.setTimeout(read, 3000);
+      } catch (e) {
+        if (active) err((e as Error).message);
+      }
+    }
+    void read();
+    return () => {
+      active = false;
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [api, path, revision]);
+  async function save(endpoint: string, data: unknown) {
+    wait(true);
+    err("");
+    try {
+      await api(path + "/" + endpoint, data);
+      lock(true);
+      set(await api<Detail>(path));
+      t("Decision");
+    } catch (e) {
+      lock(true);
+      err(
+        endpoint === "submit"
+          ? "Submission unresolved. Verify the core status below before taking action."
+          : (e as Error).message + " Reopen the claim to verify its status.",
+      );
+    } finally {
+      if (endpoint === "submit") bump((n) => n + 1);
+      wait(false);
+    }
+  }
+  const a = d?.assessment,
+    r = a?.result,
+    pages = a?.documents.pages ?? [],
+    total = r?.fields.total_billed as number | null;
+  const tasks = reviewTasks(pages);
+  const review = d?.audit.find((x) => x.event === "review"),
+    after = review?.detail.after;
+  const view = (page: Page, n: number) => {
+    i(pages.indexOf(page));
+    l(n);
+    if (n >= 0)
+      requestAnimationFrame(() =>
+        document
+          .querySelector(".evidence")
+          ?.scrollIntoView({ block: "nearest" }),
+      );
+  };
+  const canEdit =
+    !!d && mayReassess(d, demo) && !processing(d.history?.[0]?.state);
+  const checks = a && r ? outstanding(r.fraud_flags, a.reasons) : [];
+  if (!d && !error)
+    return <Loading title="Loading recommendation and evidence…" />;
+
+  return (
+    <>
+      <button className="link" disabled={busy} onClick={back}>
+        <ArrowLeft />
+        Back to queue
+      </button>
+      <header>
+        <h1>{d?.claim_id ?? "Claim unavailable"}</h1>
+        {d && (
+          <span className="badge workflow-status">
+            {stage(d)} · {demo ? "Read only" : readable(d.source)}
+          </span>
+        )}
+      </header>
+      {d && !a && (
+        <section className="panel pad" role="status">
+          <h2>{processingLabel(d.status, d.processing_stage)}</h2>
+          {d.status === "failed" ? (
+            <>
+              <p>
+                Check the documents and service availability before retrying.
+              </p>
+              {!demo && d.source === "manual" && (
+                <button
+                  disabled={busy}
+                  onClick={async () => {
+                    wait(true);
+                    try {
+                      await api(path + "/retry", {});
+                      bump((n) => n + 1);
+                    } catch (e) {
+                      err((e as Error).message);
+                    } finally {
+                      wait(false);
+                    }
+                  }}
+                >
+                  Retry processing
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <progress aria-label="Claim processing" />
+              <p>
+                You can return to this claim from the queue. This page updates
+                automatically.
+              </p>
+            </>
+          )}
+        </section>
+      )}
+      {d && a && r && (
+        <>
+          <div className="split">
+            <Boundary title="Loading source pages">
+              <Evidence
+                key={a.documents.revision}
+                {...{ api, path, pages, idx, line, view }}
+              />
+            </Boundary>
+            <section tabIndex={-1} className="panel pad extracted">
+              <h2>Extracted information</h2>
+              <small>OCR confidence supports manual review.</small>
+              {Object.entries({
+                ...r.fields,
+                ...(pages.some((page) =>
+                  page.fields.some((f) => f.field === "age"),
+                )
+                  ? {
+                      age:
+                        a.confirmed?.find((c) => c.field === "age")?.value ??
+                        "See document values",
+                    }
+                  : {}),
+              }).map(([k, v]) => {
+                const hits = sources(pages, k, v),
+                  matches = hits.filter((x) => x.match);
+                const renderHit = (
+                  { p, f, match }: (typeof hits)[number],
+                  n: number,
+                ) => (
+                  <div key={n} className="source-links">
+                    <button
+                      className="link"
+                      key={n}
+                      onClick={() => view(p, f.line)}
+                    >
+                      <ScanLine />
+                      File {p.ordinal + 1} · {p.kind} p.{p.page} ·{" "}
+                      {match ? "Match" : String(f.value)}{" "}
+                      {p.lines[f.line] &&
+                        Math.round(p.lines[f.line].confidence) + "% OCR"}
+                    </button>
+                    {canEdit &&
+                      p.lines[f.line] &&
+                      [
+                        "patient_name",
+                        "diagnosis",
+                        "age",
+                        "total_billed",
+                        "admission_date",
+                        "discharge_date",
+                      ].includes(k) && (
+                        <button
+                          className="link"
+                          aria-label={
+                            "Correct " +
+                            readable(k) +
+                            " from file " +
+                            (p.ordinal + 1) +
+                            ", page " +
+                            p.page
+                          }
+                          onClick={() => {
+                            view(p, f.line);
+                            corrections.current?.open(p, k, f.line);
+                          }}
+                        >
+                          Correct
+                        </button>
+                      )}
+                  </div>
+                );
+                return (
+                  <article key={k}>
+                    <p>{readable(k)}</p>
+                    <strong>
+                      {k === "total_billed" ? rupees(v) : (v ?? "Unavailable")}
+                    </strong>
+                    {a.confirmed?.some((c) => c.field === k) && (
+                      <p>
+                        Officer-confirmed evidence · Original readings below
+                      </p>
+                    )}
+                    {!hits.length && <p>No linked evidence</p>}
+                    {hits.filter((x) => !x.match).map(renderHit)}
+                    {matches.length > 1 ? (
+                      <details>
+                        <summary>{matches.length} matching sources</summary>
+                        {matches.map(renderHit)}
+                      </details>
+                    ) : (
+                      matches.map(renderHit)
+                    )}
+                  </article>
+                );
+              })}
+              {pages.some((page) =>
+                page.fields.some((f) => f.field === "patient_name"),
+              ) && (
+                <details className="identity-compare">
+                  <summary>Compare names and OCR confidence</summary>
+                  <NameCheck
+                    revision={a.documents.revision}
+                    api={api}
+                    pages={pages}
+                    job={job}
+                    view={view}
+                    officer={!demo}
+                  />
+                </details>
+              )}
+            </section>
+            <section className="panel pad review-column">
+              {a.lookup_issue && (
+                <p role="alert">
+                  {a.lookup_issue === "not_found"
+                    ? "Policy not found. Verify the policy number."
+                    : "Policy unavailable. Reassess once lookup is restored."}{" "}
+                  Eligibility and payment remain unverified.
+                </p>
+              )}
+              <ClaimSummary detail={d} a={a} open={openTab} />
+              {user !== "sample-viewer" && d.source !== "eval" && (
+                <Refresh
+                  ref={corrections}
+                  api={api}
+                  jobs={{ [job]: d.history?.[0]?.revision ?? 0 }}
+                  detail={d}
+                  done={() => bump((n) => n + 1)}
+                  view={view}
+                />
+              )}
+              {a.evidence_notes?.includes(
+                "identical_bill_copies_counted_once",
+              ) && (
+                <p role="status">
+                  Identical bill copies counted once. All source pages are
+                  available for review.
+                </p>
+              )}
+              {!assistant ? (
+                <button className="link" onClick={() => showAssistant(true)}>
+                  Open claim assistant
+                </button>
+              ) : (
+                <Boundary title="Opening assistant">
+                  <Assistant
+                    claim={d.claim_id}
+                    key={a.documents.revision + "-" + d.history?.[0]?.revision}
+                    api={api}
+                    job={job}
+                    pages={pages}
+                    view={(page, line) => {
+                      view(page, line);
+                      requestAnimationFrame(() =>
+                        document
+                          .querySelector(".evidence")
+                          ?.scrollIntoView({ block: "nearest" }),
+                      );
+                    }}
+                  />
+                </Boundary>
+              )}
+              <div
+                className="tabs detail-tabs"
+                role="group"
+                aria-label="Review sections"
+              >
+                {[
+                  ...(checks.length ? ["Checks"] : []),
+                  "Bill lines",
+                  "Policy",
+                  "History",
+                  ...(user === "sample-viewer" ? [] : ["Decision"]),
+                ].map((s) => (
+                  <button
+                    key={s}
+                    aria-pressed={tab === s}
+                    className={tab === s ? "on" : ""}
+                    onClick={() => openTab(s)}
+                  >
+                    {s === "Checks" ? s + " (" + checks.length + ")" : s}
+                  </button>
+                ))}
+              </div>
+              {tab === "Checks" && checks.length > 0 && (
+                <div className="tasks">
+                  <div className="review-head">
+                    <ScanLine />
+                    <b>
+                      {d.reviewed_at
+                        ? "Checks at assessment"
+                        : "Verify evidence before deciding"}
+                    </b>
+                  </div>
+                  <div className="signals">
+                    {checks.map(({ code, action, fields }) => (
+                      <details
+                        key={code}
+                        className="issue"
+                        open={checks.length === 1}
+                      >
+                        <summary>
+                          {readable(code)} ·{" "}
+                          {d.reviewed_at ? "At review" : "Open"}
+                        </summary>
+                        <p>{action}</p>
+                        {canEdit && fields.length > 0 && (
+                          <button
+                            className="link"
+                            onClick={() =>
+                              document
+                                .querySelector<HTMLElement>(".extracted")
+                                ?.focus()
+                            }
+                          >
+                            Check or correct extracted fields
+                          </button>
+                        )}
+                        {d.name_check && !demo && !d.reviewed_at && (
+                          <button
+                            className="link"
+                            onClick={() => t("Decision")}
+                          >
+                            Confirm spelling in decision
+                          </button>
+                        )}
+                        {fields.flatMap((field) =>
+                          sources(pages, field, r.fields[field]).map(
+                            ({ p, f }, n) => (
+                              <button
+                                className="ghost"
+                                key={field + n}
+                                onClick={() => view(p, f.line)}
+                              >
+                                {p.kind} · File {p.ordinal + 1}, p. {p.page} ·{" "}
+                                {field.replaceAll("_", " ")} · {String(f.value)}
+                              </button>
+                            ),
+                          ),
+                        )}
+                        {/bill|amount|item|total|room/.test(code) && (
+                          <button
+                            className="link"
+                            onClick={() => t("Bill lines")}
+                          >
+                            Inspect bill lines
+                          </button>
+                        )}
+                      </details>
+                    ))}
+                  </div>
+                  {(a.reasons.includes("verify_spelling") ||
+                    r.fraud_flags.includes("name_age_mismatch")) && (
+                    <NameCheck
+                      key={job + a.documents.revision}
+                      revision={a.documents.revision}
+                      api={api}
+                      pages={pages}
+                      job={job}
+                      view={view}
+                      officer={user !== "sample-viewer"}
+                    />
+                  )}
+                  {r.fraud_flags.includes("duplicate_bill") && (
+                    <p>
+                      Check prior submissions and repeated pages before drawing
+                      a conclusion.
+                    </p>
+                  )}
+                  {a.reasons.includes("verify_invoice_collision") && (
+                    <p>
+                      An invoice number also appears on another claim. Confirm
+                      the hospital, patient and dates before treating it as a
+                      duplicate.
+                    </p>
+                  )}
+                  {a.reasons.includes("verify_bill_similarity") && (
+                    <p>
+                      Compare the itemised charges and issuer. The match needs
+                      verification.
+                    </p>
+                  )}
+                  {invoiceChecks(pages, a.reasons).map((check) => (
+                    <button
+                      key={check.label}
+                      className="inspect"
+                      onClick={() => {
+                        view(check.page, check.line);
+                        t("Bill lines");
+                      }}
+                    >
+                      {check.label}
+                    </button>
+                  ))}
+                  {tasks.map((task) => (
+                    <button
+                      key={task.label}
+                      className="inspect"
+                      onClick={() => {
+                        view(task.page, task.line);
+                        t("Bill lines");
+                        requestAnimationFrame(() =>
+                          document
+                            .querySelector(".evidence")
+                            ?.scrollIntoView({ block: "nearest" }),
+                        );
+                      }}
+                    >
+                      <span>{task.label}</span>
+                      <span>
+                        Original <b>{task.original}</b>
+                      </span>
+                      <span>
+                        Provisional <b>{task.candidate}</b>
+                      </span>
+                      <span>Inspect source →</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {tab === "Bill lines" && (
+                <Ledger
+                  a={a}
+                  view={view}
+                  policy={(c) => openTab("Policy", c)}
+                />
+              )}
+              {tab === "Policy" &&
+                (a.citations.length ? (
+                  a.citations.map((x, n) => (
+                    <details
+                      key={n}
+                      id={"clause-" + x.clause}
+                      className="policy-quote"
+                      open={n === 0}
+                    >
+                      <summary>
+                        {x.plan} § {x.clause} · Page {x.page}
+                      </summary>
+                      <small>POLICY WORDING</small>
+                      <blockquote>
+                        {x.quote || "Quotation unavailable"}
+                      </blockquote>
+                      {x.explanation && (
+                        <div className="interpretation">
+                          <b>AI interpretation</b>
+                          <p>{x.explanation}</p>
+                          <p>Check against the original clause above.</p>
+                        </div>
+                      )}
+                    </details>
+                  ))
+                ) : (
+                  <p>No citations returned.</p>
+                ))}
+              {tab === "History" && user === "sample-viewer" && (
+                <p>
+                  Officer notes are private. This view shows automated analysis
+                  only.
+                </p>
+              )}
+              {tab === "History" && a.workflow && (
+                <article>
+                  <b>Automated review · {a.workflow.version}</b>
+                  {reviewSummary(a).map((message) => (
+                    <p key={message}>{message}</p>
+                  ))}
+                  <details>
+                    <summary>Processing steps</summary>
+                    <ol>
+                      {a.workflow.steps.map((step) => (
+                        <li key={step.step}>
+                          {step.step.replaceAll("_", " ")} · +{step.elapsed_ms}{" "}
+                          ms
+                        </li>
+                      ))}
+                    </ol>
+                  </details>
+                </article>
+              )}
+              {!demo &&
+                tab === "History" &&
+                d.audit.map((x, n) => (
+                  <article key={n}>
+                    <b>
+                      {x.actor} · {readable(x.event)}
+                    </b>
+                    <p>
+                      {new Date(x.at).toLocaleString("en-IN", {
+                        timeZone: "Asia/Kolkata",
+                      })}{" "}
+                      IST
+                    </p>
+                    {x.detail.before && x.detail.after && (
+                      <p>
+                        {x.detail.before.decision} ·{" "}
+                        {rupees(x.detail.before.payable_amount)} →{" "}
+                        <strong>
+                          {x.detail.after.decision} ·{" "}
+                          {rupees(x.detail.after.payable_amount)}
+                        </strong>
+                        <br />
+                        {x.detail.after.reason}
+                      </p>
+                    )}
+                    <details>
+                      <summary>Audit record</summary>
+                      <pre>{JSON.stringify(x.detail, null, 2)}</pre>
+                    </details>
+                  </article>
+                ))}
+              {user !== "sample-viewer" &&
+                tab === "Decision" &&
+                processing(d.history?.[0]?.state) && (
+                  <p role="status">
+                    Reassessment in progress. Review the new recommendation
+                    before deciding.
+                  </p>
+                )}
+              {!demo &&
+                tab === "Decision" &&
+                !processing(d.history?.[0]?.state) &&
+                (d.reviewed_at ? (
+                  <article>
+                    <h2>
+                      {after?.decision} · {rupees(after?.payable_amount)}
+                    </h2>
+                    <p>{after?.reason}</p>
+                    {d.source === "manual" &&
+                      after &&
+                      after.decision !== "query" &&
+                      (d.can_submit ? (
+                        <CoreStatus
+                          key={revision}
+                          api={api}
+                          path={path}
+                          owner={review?.actor === user}
+                          busy={busy}
+                          send={() => void save("submit", {})}
+                        />
+                      ) : (
+                        <p>Core submission disabled for this deployment.</p>
+                      ))}
+                  </article>
+                ) : (
+                  <form
+                    key={d.history?.[0]?.revision ?? 0}
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const f = new FormData(e.currentTarget),
+                        action = {
+                          decision: String(f.get("decision")),
+                          payable_amount: Number(f.get("amount")),
+                          name_verified: f.has("name_verified"),
+                          reason: String(f.get("reason")).trim(),
+                        };
+                      if (
+                        d?.name_check &&
+                        ["approve", "partial"].includes(action.decision) &&
+                        !action.name_verified
+                      ) {
+                        err(
+                          "Confirm the member identity before approving payment.",
+                        );
+                        return;
+                      }
+                      if (
+                        !valid(
+                          action,
+                          total,
+                          d?.eligible_in_full || d?.name_check
+                            ? r.payable_amount
+                            : total,
+                        )
+                      ) {
+                        err(
+                          "Check the amount against the bill and enter a reason.",
+                        );
+                        return;
+                      }
+                      confirmReview(action);
+                    }}
+                  >
+                    <label>
+                      Officer decision
+                      <select name="decision" defaultValue={r.decision}>
+                        {["approve", "partial", "reject", "query"].map((x) => (
+                          <option key={x} value={x}>
+                            {readable(x)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Payable amount (₹)
+                      <input
+                        required
+                        type="number"
+                        name="amount"
+                        min="0"
+                        step="0.01"
+                        max={total ?? 0}
+                        defaultValue={r.payable_amount}
+                      />
+                    </label>
+                    <p>
+                      For verified §5.1-only deductions approve the suggested
+                      payable amount, otherwise the full bill. Enter a lower
+                      positive amount for partial, or zero for reject. Query
+                      holds the claim for clarification.
+                    </p>
+                    {d?.name_check && (
+                      <label>
+                        <input type="checkbox" name="name_verified" /> I checked
+                        the original name evidence and confirmed the same
+                        member. Approval is limited to{" "}
+                        {rupees(r.payable_amount)}.
+                      </label>
+                    )}
+                    <label>
+                      Reason for decision
+                      <textarea name="reason" required maxLength={500} />
+                    </label>
+                    <button disabled={busy || sent || d.status !== "ready"}>
+                      Record decision
+                    </button>
+                  </form>
+                ))}
+              {error && <p role="alert">{error}</p>}
+            </section>
+          </div>
+        </>
+      )}
+      {draft && r && d && (
+        <dialog
+          aria-labelledby="review-title"
+          className="verify"
+          ref={(node) => {
+            if (node && !node.open) node.showModal();
+          }}
+          onCancel={() => confirmReview(undefined)}
+        >
+          <small>FINAL REVIEW</small>
+          <h2 id="review-title">Confirm {d.claim_id}</h2>
+          <p>
+            This saves the review permanently. Sending to the core is a separate
+            step.
+          </p>
+          <article>
+            Recommendation
+            <strong>
+              {readable(r.decision)} · {rupees(r.payable_amount)}
+            </strong>
+          </article>
+          <article>
+            Your decision
+            <strong>
+              {readable(draft.decision)} · {rupees(draft.payable_amount)}
+            </strong>
+          </article>
+          <p>Reason</p>
+          <b>{draft.reason}</b>
+          {r.fraud_flags.length > 0 && (
+            <p className="notice">
+              Check before saving · {r.fraud_flags.map(readable).join(", ")}
+            </p>
+          )}
+          <header>
+            <button className="ghost" onClick={() => confirmReview(undefined)}>
+              Edit
+            </button>
+            <button
+              disabled={busy}
+              onClick={() => {
+                confirmReview(undefined);
+                void save("review", {
+                  ...draft,
+                  revision: d?.history?.[0]?.revision ?? 0,
+                });
+              }}
+            >
+              Confirm review
+            </button>
+          </header>
+        </dialog>
+      )}
+      {!a && error && (
+        <div role="alert">
+          {error}
+          <button
+            className="ghost"
+            onClick={() => {
+              err("");
+              bump((n) => n + 1);
+            }}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
+const statuses = {
+  not_sent: "Awaiting submission",
+  unconfirmed: "No reference returned. Check the sandbox before recovery.",
+  pending: "Awaiting verification",
+  attention: "Automatic checks stopped. Review the reference.",
+  matched: "Reference and amount verified",
+};
+type Snapshot = {
+  state: keyof typeof statuses;
+  reference?: string;
+  remote_status?: string;
+  attempts?: number;
+  checks?: number;
+  due_at?: string;
+  history?: { actor: string; checked_at: string; outcome: string }[];
+};
+function ist(value: string) {
+  return (
+    new Date(value).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) +
+    " IST"
+  );
+}
+function CoreStatus({
+  api,
+  path,
+  owner,
+  busy,
+  send,
+}: {
+  api: Api;
+  path: string;
+  owner: boolean;
+  busy: boolean;
+  send: () => void;
+}) {
+  const [info, set] = useState<Snapshot>(),
+    [failed, fail] = useState(false),
+    [tick, reload] = useState(0);
+  useEffect(() => {
+    let active = true,
+      timer: number;
+    async function read() {
+      try {
+        const data = await api<Snapshot>(path + "/core");
+        if (!active) return;
+        set(data);
+        fail(false);
+        if (data.state === "pending") timer = window.setTimeout(read, 15000);
+      } catch {
+        if (active) {
+          set(undefined);
+          fail(true);
+        }
+      }
+    }
+    void read();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [api, path, tick]);
+  const action = coreAction(info?.state ?? "", owner);
+  return (
+    <div className="core-card" data-state={info?.state}>
+      <small>CORE SYSTEM · SOAP</small>
+      <h3 role="status">
+        {failed
+          ? "Status unavailable"
+          : info
+            ? statuses[info.state]
+            : "Checking status…"}
+      </h3>
+      {info?.reference && (
+        <p>
+          Reference <strong>{info.reference}</strong> ·{" "}
+          {info.remote_status || "Unverified"}
+        </p>
+      )}
+      {info?.attempts !== undefined && (
+        <p>
+          {info.attempts} send attempts · {info.checks} checks
+        </p>
+      )}
+      {info?.due_at && <p>Eligible for next check from {ist(info.due_at)}</p>}
+      {info?.history?.map((h, i) => (
+        <p key={i}>
+          {ist(h.checked_at)} · {h.actor} · {h.outcome}
+        </p>
+      ))}
+      {!owner && <p>Only the reviewing officer can take action.</p>}
+      {action && (
+        <button
+          disabled={busy}
+          onClick={() => {
+            if (confirm(action + " in the SOAP sandbox?")) send();
+          }}
+        >
+          {action}
+        </button>
+      )}
+      <button
+        className="ghost"
+        disabled={busy}
+        onClick={() => {
+          set(undefined);
+          fail(false);
+          reload(tick + 1);
+        }}
+      >
+        Refresh status
+      </button>
+    </div>
+  );
+}

@@ -1,8 +1,14 @@
-import type { Revision, Correction } from "./Refresh";
+import type { Revision, Correction } from "../reassessment/Refresh";
 export type Row = {
-  revision?:number;
+  patient?: string | null;
+  hospital?: string | null;
+  policy_number?: string | null;
+  billed?: string | null;
+  officer_decision?: string | null;
+  revision?: number;
   eligible_in_full?: boolean;
   payable?: string | null;
+  reasons?: string[] | null;
   flags?: string[] | null;
   job: string;
   claim_id: string;
@@ -36,8 +42,11 @@ export type Detail = Pick<
   Row,
   "job" | "claim_id" | "source" | "status" | "reviewed_at" | "eligible_in_full"
 > & {
-  history?:Revision[];
-  operator?:boolean;
+  policy_number?: string;
+  processing_stage?: string;
+  attempts?: number;
+  history?: Revision[];
+  operator?: boolean;
   name_check?: boolean;
   can_submit: boolean;
   audit: {
@@ -50,7 +59,8 @@ export type Detail = Pick<
     };
   }[];
   assessment: null | {
-    confirmed?:Correction[];
+    lookup_issue?: "not_found" | "unavailable";
+    confirmed?: Correction[];
     result: {
       fields: Record<string, string | number | null>;
       decision: string;
@@ -61,6 +71,7 @@ export type Detail = Pick<
       clauses?: string[];
       label: string;
       billed: number;
+      pre_cap?: number;
       payable: number;
       reason: string;
       ordinal: number;
@@ -74,7 +85,7 @@ export type Detail = Pick<
       quote: string;
       explanation?: string;
     }[];
-    documents: { pages: Page[]; revision?:string };
+    documents: { pages: Page[]; revision?: string };
     reasons: string[];
     evidence_notes?: string[];
     workflow?: {
@@ -100,7 +111,7 @@ export const rupees = (n: unknown) =>
     : new Intl.NumberFormat("en-IN", {
         style: "currency",
         currency: "INR",
-        minimumFractionDigits: 0,
+        minimumFractionDigits: 2,
         maximumFractionDigits: 2,
       }).format(Number(n));
 export const paise = (n: number) => Math.round(n * 100);
@@ -150,7 +161,7 @@ export function checkFiles(files: File[]) {
     )
   )
     throw Error("Use nonempty PDF, JPEG or PNG files up to 20 MiB each.");
-  if (files.reduce((n, f) => n + 4 * Math.ceil(f.size / 3), 0) > 112000000)
+  if (files.reduce((n, f) => n + f.size, 0) > 80 * 1024 ** 2)
     throw Error("Reduce the upload to under 80 MiB.");
 }
 
@@ -251,6 +262,22 @@ export function outstanding(flags: string[], reasons: string[]) {
   return [...new Set([...flags, ...reasons])].map((code) => {
     const field = code.replace(/^(missing|conflicting)_/, "");
     const checks: Record<string, [string, string[]]> = {
+      verify_ocr_amount: [
+        "The printed amount has competing readings. Compare each reading with the original total and itemised charges.",
+        ["total_billed"],
+      ],
+      verify_bill_total: [
+        "Bill lines do not add up to the billed total. Compare the amounts and inspect missing or repeated charges.",
+        ["total_billed"],
+      ],
+      incomplete_bill: [
+        "The extracted bill cannot be fully reconciled. Inspect the bill pages and request any missing itemisation.",
+        ["total_billed"],
+      ],
+      verify_room_days: [
+        "The billed room duration needs verification. Compare room charges with the admission and discharge dates.",
+        ["admission_date", "discharge_date"],
+      ],
       verify_spelling: [
         "Compare each spelling with the member record. Confirm against the original image before correcting OCR.",
         ["patient_name"],
@@ -300,4 +327,104 @@ export function outstanding(flags: string[], reasons: string[]) {
             ]);
     return { code, action, fields };
   });
+}
+
+const labels: Record<string, string> = {
+  verify_ocr_amount: "Verify extracted amount",
+  verify_spelling: "Check patient spelling",
+  name_age_mismatch: "Name or age discrepancy",
+  unclassified_item: "Review unclassified charge",
+  verify_bill_total: "Reconcile bill total",
+  total_mismatch: "Billing discrepancy",
+  verify_room_days: "Verify room occupancy dates",
+  verify_eligibility: "Check policy eligibility",
+  impossible_dates: "Conflicting admission dates",
+  policy_unavailable: "Policy record unavailable",
+  duplicate_bill: "Possible duplicate bill",
+  incomplete_bill: "Bill evidence incomplete",
+  verify_copay_age: "Verify age for co-pay",
+  check_line_amount: "Verify line amount",
+  verify_bill_similarity: "Similar bill detected",
+  verify_invoice_collision: "Repeated invoice number",
+};
+export function readable(code: string) {
+  return (
+    labels[code] ??
+    code.charAt(0).toUpperCase() +
+      code
+        .slice(1)
+        .replaceAll("_", " ")
+        .replace(/\bocr\b/gi, "OCR")
+  );
+}
+type Assessment = NonNullable<Detail["assessment"]>;
+export function amounts(a: Assessment) {
+  const sum = a.ledger.reduce((n, x) => n + paise(x.billed), 0);
+  const excluded = a.ledger.reduce(
+    (n, x) =>
+      n + (x.clauses?.includes("5.1") ? paise(x.billed) - paise(x.payable) : 0),
+    0,
+  );
+  const paid = a.ledger.reduce((n, x) => n + paise(x.payable), 0);
+  const known =
+    a.ledger.length > 0 &&
+    !a.reasons.includes("policy_unavailable") &&
+    a.ledger.every((x) => x.clauses?.length);
+  const billed = a.result.fields.total_billed;
+  return {
+    sum: a.ledger.length ? sum / 100 : null,
+    excluded: known ? excluded / 100 : null,
+    other: known ? (sum - paid - excluded) / 100 : null,
+    gap:
+      billed != null && a.ledger.length
+        ? (sum - paise(Number(billed))) / 100
+        : null,
+  };
+}
+export function principal(a: Assessment) {
+  const { decision, fraud_flags } = a.result;
+  const issue = outstanding(fraud_flags, a.reasons)[0];
+  if (decision === "query")
+    return issue
+      ? readable(issue.code) + ". " + issue.action
+      : "Officer clarification required. Check the supporting evidence.";
+  const affected = a.ledger.filter((x) => paise(x.payable) < paise(x.billed));
+  const clause = affected
+    .flatMap((x) => x.clauses ?? [])
+    .find((c) => ["3.1", "3.2", "5.2", "4.3", "6.1"].includes(c));
+  const quote = a.citations.find((c) => c.clause === clause)?.quote;
+  if (quote) return "§" + clause + " · " + quote;
+  if (affected.length && affected.every((x) => x.clauses?.includes("5.1")))
+    return "Contractual non-payables are excluded under §5.1.";
+  if (affected.length)
+    return (
+      affected.find((x) => x.reason)?.reason ||
+      "Review the deductions on each bill line."
+    );
+  return decision === "approve"
+    ? "The recommendation covers all eligible charges."
+    : "Review the itemised bill and policy evidence.";
+}
+export function mayReassess(d: Detail, viewer: boolean) {
+  return (
+    !viewer &&
+    d.source !== "eval" &&
+    ((d.source === "manual" && !d.reviewed_at) || d.operator === true)
+  );
+}
+
+export function jobFromHash(hash: string) {
+  const part = hash.split("/")[2] ?? "";
+  return /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(part)
+    ? part
+    : "";
+}
+
+export function maySelect(row: Row, viewer: boolean, operator = false) {
+  return (
+    !viewer &&
+    row.status === "ready" &&
+    !row.reviewed_at &&
+    (row.source === "manual" || (operator && row.source === "sample"))
+  );
 }

@@ -1,0 +1,18 @@
+/* ClaimIQ surface and interaction tokens */
+:root {
+  --navy: #10293f;
+  --ink: #172e45;
+  --slate: #465e73;
+  --line: #d7e1e9;
+  --muted: #f4f7fa;
+  --paper: #fff;
+  --teal: #066e68;
+  --tint: #e7f5f2;
+  --amber: #824800;
+  --danger: #9c312d;
+  --space: 8px;
+  --gutter: clamp(16px, 2vw, 36px);
+  --radius: 8px;
+  --shadow: 0 2px 5px #18385108;
+  accent-color: var(--teal);
+}

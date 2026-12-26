@@ -1,4 +1,4 @@
-import { checkFiles } from "./domain.ts";
+import { checkFiles } from "../claims/domain.ts";
 export type BatchItem = {
   claim_id: string;
   policy_number: string;

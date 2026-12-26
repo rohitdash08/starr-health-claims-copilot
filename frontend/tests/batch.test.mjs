@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { planBatch } from "../src/batchPlan.ts";
+import { planBatch } from "../src/features/claim-intake/batchPlan.ts";
 const item = { claim_id: "CASE-1", policy_number: "S1", files: ["bill.pdf"] };
 const map = new Map([
   ["claims/CASE-1/bill.pdf", { size: 100, type: "application/pdf" }],

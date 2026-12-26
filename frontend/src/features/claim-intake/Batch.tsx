@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { planBatch, type BatchItem } from "./batchPlan.ts";
-import { type Api, encode } from "./api";
+import { type Api, encode } from "../../services/api";
 export function Batch({ api, close }: { api: Api; close: () => void }) {
   const [files, pick] = useState<File[]>([]),
     [network, choose] = useState(""),
@@ -79,6 +79,7 @@ export function Batch({ api, close }: { api: Api; close: () => void }) {
   }
   return (
     <dialog
+      aria-label="Import private dataset"
       className="batch"
       ref={(d) => {
         if (d && !d.open) d.showModal();

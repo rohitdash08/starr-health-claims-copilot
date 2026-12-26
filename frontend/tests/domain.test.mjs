@@ -8,7 +8,7 @@ import {
   stage,
   sources,
   paise,
-} from "../src/domain.ts";
+} from "../src/features/claims/domain.ts";
 test("review supersedes recommendation", () =>
   assert.equal(stage({ reviewed_at: "today", status: "ready" }), "Reviewed"));
 test("money calculation preserves paise", () =>
@@ -48,7 +48,7 @@ for (const [decision, payable_amount, expected, reason = "checked"] of [
     assert.equal(valid({ decision, payable_amount, reason }, 100), expected),
   );
 
-import { reviewTasks } from "../src/domain.ts";
+import { reviewTasks } from "../src/features/claims/domain.ts";
 test("conflicting amount opens the exact file, page and line", () => {
   const p = {
     ordinal: 3,
@@ -91,7 +91,7 @@ test("duplicate review links only valid invoice source lines", () => {
   assert.equal(links[0].page, page);
 });
 
-import { coreAction } from "../src/domain.ts";
+import { coreAction } from "../src/features/claims/domain.ts";
 test("core actions require ownership and a recoverable state", () => {
   for (const state of ["not_sent", "unconfirmed", "attention"]) {
     assert.ok(coreAction(state, true));
@@ -111,7 +111,7 @@ test("approve exactly eligible amount when excluded lines exist", () => {
   assert.equal(valid(approve, 100), false);
 });
 
-import { outstanding } from "../src/domain.ts";
+import { outstanding } from "../src/features/claims/domain.ts";
 test("independent identity and financial checks retain source fields", () => {
   const checks = outstanding(
     ["total_mismatch"],
