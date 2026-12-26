@@ -227,9 +227,23 @@ export default function Workspace({
             <span>{title}</span>
           </button>
         ))}
-        <div className="profile">
-          <b>{profile[0]}</b>
-          <span>{profile[1]}</span>
+        <div
+          className="profile"
+          title={profile.join(" · ")}
+          aria-label={profile.join(" · ")}
+        >
+          <div className="initials" aria-hidden="true">
+            {profile[0]
+              .split(/\s+/)
+              .slice(0, 2)
+              .map((part) => part[0])
+              .join("")
+              .toUpperCase()}
+          </div>
+          <div className="identity">
+            <b>{profile[0]}</b>
+            <span>{profile[1]}</span>
+          </div>
         </div>
         <button
           title={demo ? "Exit sample" : "Sign out"}
@@ -245,6 +259,11 @@ export default function Workspace({
           <Boundary key={job} title="Opening claim">
             <Review
               {...{ api, user, job }}
+              invalidate={() => {
+                loaded("");
+                select({});
+                reload();
+              }}
               back={() => (location.hash = base + "/queue")}
             />
           </Boundary>
@@ -270,7 +289,7 @@ export default function Workspace({
               {error} <button onClick={reload}>Retry</button>
             </Alert>
           )}
-          {!demo && !queue && data && (
+          {!job && !demo && !queue && key === url && data && (
             <Performance key={tick} api={api} data={data} />
           )}
           {queue && (

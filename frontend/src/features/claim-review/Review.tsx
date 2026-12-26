@@ -1,5 +1,8 @@
+import { ActivityTimeline } from "./ActivityTimeline";
+import { MessageSquareText } from "lucide-react";
 import { Original } from "../documents/Original";
 import { Operations } from "./Operations";
+import { ActionDialog } from "../../components/ActionDialog";
 import { processingLabel } from "../claim-intake/submission";
 import { ClaimSummary, Ledger } from "./Presentation";
 import { Boundary, Loading } from "../../components/ui";
@@ -30,6 +33,14 @@ import {
   rupees,
 } from "../claims/domain";
 const Evidence = lazy(() => import("../documents/Evidence"));
+const stepLabels = new Map([
+  ["evidence", "Evidence reviewed"],
+  ["corroborated_name", "Name corroborated"],
+  ["date_consistency", "Dates checked"],
+  ["rules_and_fraud", "Policy rules and fraud checks"],
+  ["policy_explanation", "Policy explanation"],
+  ["verify_decision", "Recommendation validated"],
+]);
 const Assistant = lazy(() =>
   import("../assistant/Assistant").then((m) => ({ default: m.Assistant })),
 );
@@ -38,16 +49,27 @@ export function Review({
   job,
   user,
   back,
+  invalidate,
 }: {
   api: Api;
   job: string;
   user: string;
   back: () => void;
+  invalidate: () => void;
 }) {
+  const [settlement, track] = useState<Snapshot["state"]>();
+  const [notice, notify] = useState("");
+  useEffect(() => {
+    if (notice) {
+      const timer = setTimeout(() => notify(""), 6500);
+      return () => clearTimeout(timer);
+    }
+  }, [notice]);
   const [d, set] = useState<Detail>(),
     [error, err] = useState(""),
     [draft, confirmReview] = useState<Action>(),
     [assistant, showAssistant] = useState(false),
+    [expanded, expand] = useState(false),
     [tab, t] = useState("Checks"),
     [idx, i] = useState(0),
     [line, l] = useState(-1),
@@ -61,6 +83,7 @@ export function Review({
     const column = document.querySelector(".review-column");
     if (column && column.getBoundingClientRect().top < 0)
       column.scrollIntoView({ block: "start" });
+    if (tab === "Assistant") showAssistant(true);
     t(tab);
     requestAnimationFrame(() => {
       const el = clause ? document.getElementById("clause-" + clause) : null;
@@ -159,7 +182,7 @@ export function Review({
         <ArrowLeft />
         Back to queue
       </button>
-      <header>
+      <header className="patient-header">
         <div>
           <h1>
             {r?.fields.patient_name || d?.claim_id || "Claim unavailable"}
@@ -184,14 +207,38 @@ export function Review({
             {stage(d)} · {demo ? "Read only" : readable(d.source)}
           </span>
         )}
+        {a && (
+          <button
+            onClick={() => openTab("Assistant")}
+            aria-pressed={tab === "Assistant"}
+          >
+            <MessageSquareText /> Ask ClaimIQ
+          </button>
+        )}
       </header>
+      {notice && (
+        <div className="saved-notice" role="status">
+          {notice}
+        </div>
+      )}
       {d && (
         <Operations
+          settlement={settlement}
+          done={(message) => {
+            notify(message);
+            confirmReview(undefined);
+            invalidate();
+            bump((n) => n + 1);
+            requestAnimationFrame(() =>
+              document.querySelector<HTMLElement>(".operations")?.focus(),
+            );
+          }}
           key={[job, user, d.ownership, d.history?.[0]?.revision].join("-")}
           d={d}
           user={user}
           api={api}
           reload={() => {
+            invalidate();
             confirmReview(undefined);
             bump((n) => n + 1);
           }}
@@ -239,7 +286,11 @@ export function Review({
       {d && a && r && (
         <>
           <ClaimSummary a={a} open={openTab} />
-          <div className="split">
+          <div
+            className={
+              tab === "Assistant" && expanded ? "split chat-wide" : "split"
+            }
+          >
             <Boundary title="Loading source pages">
               <Evidence
                 key={a.documents.revision}
@@ -378,44 +429,6 @@ export function Review({
                   available for review.
                 </p>
               )}
-              {!assistant ? (
-                <button className="link" onClick={() => showAssistant(true)}>
-                  Open claim assistant
-                </button>
-              ) : (
-                <Boundary title="Opening assistant">
-                  <Assistant
-                    claim={d.claim_id}
-                    key={[
-                      user,
-                      job,
-                      d.successful_revision,
-                      a.documents.revision,
-                      d.history?.[0]?.revision,
-                      d.history?.[0]?.state,
-                    ].join("-")}
-                    suggestions={checks.map((x) => readable(x.code))}
-                    officer={user}
-                    revision={
-                      d.successful_revision ??
-                      d.history?.find((h) => h.state === "ready")?.revision ??
-                      0
-                    }
-                    policy={(clause) => openTab("Policy", clause)}
-                    api={api}
-                    job={job}
-                    pages={pages}
-                    view={(page, line) => {
-                      view(page, line);
-                      requestAnimationFrame(() =>
-                        document
-                          .querySelector(".evidence")
-                          ?.scrollIntoView({ block: "nearest" }),
-                      );
-                    }}
-                  />
-                </Boundary>
-              )}
               <div
                 className="tabs detail-tabs"
                 role="group"
@@ -426,6 +439,7 @@ export function Review({
                   "Bill lines",
                   "Policy",
                   "History",
+                  "Assistant",
                   ...(user === "sample-viewer" ? [] : ["Decision"]),
                 ].map((s) => (
                   <button
@@ -442,6 +456,45 @@ export function Review({
                   </button>
                 ))}
               </div>
+              {assistant && (
+                <div hidden={tab !== "Assistant"}>
+                  <Boundary title="Opening assistant">
+                    <Assistant
+                      open={tab === "Assistant"}
+                      expanded={expanded}
+                      toggle={() => expand((v) => !v)}
+                      claim={d.claim_id}
+                      key={[
+                        user,
+                        job,
+                        d.successful_revision,
+                        a.documents.revision,
+                        d.history?.[0]?.revision,
+                        d.history?.[0]?.state,
+                      ].join("-")}
+                      suggestions={checks.map((x) => readable(x.code))}
+                      officer={user}
+                      revision={
+                        d.successful_revision ??
+                        d.history?.find((h) => h.state === "ready")?.revision ??
+                        0
+                      }
+                      policy={(clause) => openTab("Policy", clause)}
+                      api={api}
+                      job={job}
+                      pages={pages}
+                      view={(page, line) => {
+                        view(page, line);
+                        requestAnimationFrame(() =>
+                          document
+                            .querySelector(".evidence")
+                            ?.scrollIntoView({ block: "nearest" }),
+                        );
+                      }}
+                    />
+                  </Boundary>
+                </div>
+              )}
               {tab === "Checks" && checks.length > 0 && (
                 <div className="tasks">
                   <div className="review-head">
@@ -655,50 +708,15 @@ export function Review({
                     <ol>
                       {a.workflow.steps.map((step) => (
                         <li key={step.step}>
-                          {step.step.replaceAll("_", " ")} · +{step.elapsed_ms}{" "}
-                          ms
+                          {stepLabels.get(step.step) ?? "Processing step"} · +
+                          {step.elapsed_ms} ms
                         </li>
                       ))}
                     </ol>
                   </details>
                 </article>
               )}
-              {!demo &&
-                tab === "History" &&
-                d.audit.map((x, n) => (
-                  <article key={n}>
-                    <b>
-                      {x.actor} · {readable(x.event)}{" "}
-                      {x.event === "request" && "#" + x.id}{" "}
-                      {x.event === "resolve" && "#" + x.detail.request_id}
-                      {x.detail.from && " · From " + x.detail.from}{" "}
-                      {x.detail.target && " · To " + x.detail.target}{" "}
-                      {x.detail.reason && " · " + x.detail.reason}
-                    </b>
-                    <p>
-                      {new Date(x.at).toLocaleString("en-IN", {
-                        timeZone: "Asia/Kolkata",
-                      })}{" "}
-                      IST
-                    </p>
-                    {x.detail.before && x.detail.after && (
-                      <p>
-                        {x.detail.before.decision} ·{" "}
-                        {rupees(x.detail.before.payable_amount)} →{" "}
-                        <strong>
-                          {x.detail.after.decision} ·{" "}
-                          {rupees(x.detail.after.payable_amount)}
-                        </strong>
-                        <br />
-                        {x.detail.after.reason}
-                      </p>
-                    )}
-                    <details>
-                      <summary>Audit record</summary>
-                      <pre>{JSON.stringify(x.detail, null, 2)}</pre>
-                    </details>
-                  </article>
-                ))}
+              {!demo && tab === "History" && <ActivityTimeline d={d} />}
               {user !== "sample-viewer" &&
                 tab === "Decision" &&
                 processing(d.history?.[0]?.state) && (
@@ -721,13 +739,14 @@ export function Review({
                       after.decision !== "query" && (
                         <>
                           <CoreStatus
+                            track={track}
                             key={revision}
                             api={api}
                             path={path}
                             enabled={d.can_submit}
                             owner={review?.actor === user}
                             busy={busy}
-                            send={() => void save("submit", {})}
+                            send={() => save("submit", {})}
                           />
                           {!d.can_submit && (
                             <p>Core submission disabled for this deployment.</p>
@@ -927,6 +946,7 @@ function ist(value: string) {
   );
 }
 function CoreStatus({
+  track,
   enabled,
   api,
   path,
@@ -939,8 +959,10 @@ function CoreStatus({
   enabled: boolean;
   owner: boolean;
   busy: boolean;
-  send: () => void;
+  track: (state?: Snapshot["state"]) => void;
+  send: () => Promise<void>;
 }) {
+  const [confirmSend, showSend] = useState(false);
   const [info, set] = useState<Snapshot>(),
     [failed, fail] = useState(false),
     [tick, reload] = useState(0);
@@ -952,11 +974,13 @@ function CoreStatus({
         const data = await api<Snapshot>(path + "/core");
         if (!active) return;
         set(data);
+        track(data.state);
         fail(false);
         if (data.state === "pending") timer = window.setTimeout(read, 15000);
       } catch {
         if (active) {
           set(undefined);
+          track(undefined);
           fail(true);
         }
       }
@@ -966,11 +990,22 @@ function CoreStatus({
       active = false;
       clearTimeout(timer);
     };
-  }, [api, path, tick]);
+  }, [api, path, tick, track]);
   const action = enabled && coreAction(info?.state ?? "", owner);
   return (
     <div className="core-card" data-state={info?.state}>
       <small>CORE SYSTEM · SOAP</small>
+      {action && confirmSend && (
+        <ActionDialog
+          title={action}
+          action={action}
+          close={() => showSend(false)}
+          submit={send}
+        >
+          Send the recorded decision to the SOAP sandbox? Check the reference
+          and amount before continuing.
+        </ActionDialog>
+      )}
       <h3 role="status">
         {failed
           ? "Status unavailable"
@@ -997,12 +1032,7 @@ function CoreStatus({
       ))}
       {!owner && <p>Only the reviewing officer can take action.</p>}
       {action && (
-        <button
-          disabled={busy}
-          onClick={() => {
-            if (confirm(action + " in the SOAP sandbox?")) send();
-          }}
-        >
+        <button disabled={busy} onClick={() => showSend(true)}>
           {action}
         </button>
       )}

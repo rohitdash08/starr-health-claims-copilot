@@ -1,3 +1,7 @@
+import { failureMessage } from "./activity";
+import { ActionDialog } from "../../components/ActionDialog";
+import { ManageReview } from "./ManageReview";
+import { Lifecycle } from "./ClaimLifecycle";
 import { useState, useEffect } from "react";
 import type { Api } from "../../services/api";
 import { encode } from "../../services/api";
@@ -21,17 +25,21 @@ function Preview({ file }: { file: File }) {
   );
 }
 export function Operations({
+  settlement,
   d,
   user,
   api,
   reload,
   decision,
+  done,
 }: {
+  settlement?: string;
   d: Detail;
   user: string;
   api: Api;
   reload: () => void;
   decision: () => void;
+  done: (message: string) => void;
 }) {
   const [busy, wait] = useState(false),
     [message, report] = useState(""),
@@ -49,12 +57,6 @@ export function Operations({
     mine = user === d.assigned_to,
     pending = d.review_state === "pending senior review",
     owner = d.assigned_to;
-  const stages = (d.events ?? []).filter(
-    (event) =>
-      event.revision === revision &&
-      event.attempt === (last?.attempts ?? d.attempts),
-  );
-  const latest = stages.at(-1);
   const requests = d.audit.filter(
     (a) =>
       a.event === "request" &&
@@ -107,120 +109,51 @@ export function Operations({
         reason,
         request_id,
       });
-      reload();
+      done(
+        action === "start"
+          ? "Review started."
+          : action === "accept"
+            ? "Senior review accepted."
+            : "Request resolved.",
+      );
     });
   }
-  const stamp = (value?: string) =>
-    value ? new Date(value).toLocaleString("en-IN") : "";
+  const [confirmEvidence, ask] = useState<() => Promise<void>>();
   return (
-    <section className="panel pad operations">
-      <div role="status">
-        <b>
-          {running
-            ? "Reassessing · " + (latest?.stage || last?.state)
-            : last?.state === "failed"
-              ? "Reassessment failed · previous result retained"
-              : d.status === "processing"
-                ? d.received_at
-                  ? latest?.stage || "Awaiting extraction"
-                  : "Document ingestion"
-                : d.status === "ready"
-                  ? "Assessment completed"
-                  : d.processing_stage}
-        </b>{" "}
-        ·{" "}
-        {d.review_state ||
-          (d.reviewed_at
-            ? "Reviewed"
-            : d.assessment
-              ? "Awaiting review"
-              : "Received")}{" "}
-        {d.assessment &&
-          " · Latest successful v" +
-            (last?.state === "ready" ? revision : (last?.previous ?? 0))}
-        {d.roster && (
-          <>
-            {" "}
-            ·{" "}
-            {owner
-              ? (d.roster[owner] || owner) + " since " + stamp(d.assigned_at)
-              : "Unassigned"}
-          </>
-        )}
-      </div>
-      {d.inactive && (
-        <p role="status">
-          Officer unavailable or no recorded action for {d.inactive_hours}{" "}
-          hours. A senior can reassign with a reason.
-        </p>
+    <section className="panel operations" tabIndex={-1}>
+      <Lifecycle settlement={settlement} d={d} />
+      {confirmEvidence && (
+        <ActionDialog
+          title="Create separate assessment"
+          action="Create assessment"
+          close={() => ask(undefined)}
+          submit={confirmEvidence}
+          conflict={reload}
+        >
+          Reassess claim {d.claim_id} with the new evidence? The recorded
+          decision and submission stay unchanged.
+        </ActionDialog>
       )}
-      <details>
-        <summary>
-          Processing history {latest && " · Attempt " + latest.attempt}
-        </summary>
-        <ol aria-label="Processing events">
-          {d.created_at && <li>Received · {stamp(d.created_at)}</li>}
-          {d.received_at && (
-            <li>Document ingestion complete · {stamp(d.received_at)}</li>
-          )}
-          {d.events?.map((e) => (
-            <li key={[e.revision, e.attempt, e.stage].join("-")}>
-              v{e.revision} · Attempt {e.attempt} · {e.stage} · {stamp(e.at)}
-            </li>
-          ))}
-          {d.ready_at && (
-            <li>Initial assessment completed · {stamp(d.ready_at)}</li>
-          )}
-          {last && (
-            <li>
-              Reassessment v{revision} · {last.state} ·{" "}
-              {stamp(last.finished || last.started || last.requested)}
-            </li>
-          )}
-        </ol>
-      </details>
-      <small>
-        Received {stamp(d.created_at)}{" "}
-        {d.processing_started &&
-          " · Processing started " + stamp(d.processing_started)}{" "}
-        {last && " · Reassessment " + stamp(last.started || last.requested)} ·
-        Updated{" "}
-        {stamp(
-          [
-            latest?.at,
-            d.audit.at(-1)?.at,
-            last?.finished,
-            last?.started,
-            last?.requested,
-            d.ready_at,
-            d.created_at,
-          ]
-            .filter(Boolean)
-            .sort()
-            .at(-1),
-        )}
-      </small>
       {last?.state === "failed" && (
         <p role="alert">
-          {
+          {failureMessage(
             d.audit.find(
               (x) =>
                 x.event === "refresh_failed" &&
                 x.detail.revision === last.revision,
-            )?.detail.failure
-          }
-          {last.receipt &&
-            " Retry with fresh OCR to include the received documents."}
+            )?.detail.failure,
+          )}{" "}
+          Previous assessment retained.
         </p>
       )}
       {last?.receipt && (
         <p>
           Receipt v{revision} · {last.receipt.names.join(", ")} · {last.state} ·{" "}
-          {last.actor} · {stamp(last.requested)}
+          {last.actor} · {new Date(last.requested).toLocaleString("en-IN")}
         </p>
       )}
       {(can || finalized) && (
-        <div>
+        <div className="operation-actions">
           {can && (
             <>
               {!owner && (
@@ -243,51 +176,14 @@ export function Operations({
                   <button onClick={decision}>Record decision</button>
                 )}
               {((mine && !pending) || d.senior) && (
-                <details>
-                  <summary>Manage review</summary>
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const values = new FormData(e.currentTarget);
-                      const op = String(values.get("action"));
-                      if (confirm("Confirm " + op + "?"))
-                        change(
-                          op,
-                          String(values.get("target")),
-                          String(values.get("reason")),
-                        );
-                    }}
-                  >
-                    <select name="action" aria-label="Review action">
-                      {mine && !pending && (
-                        <>
-                          <option value="request">Request evidence</option>
-                          <option value="handover">Hand over</option>
-                          <option value="escalate">Escalate to senior</option>
-                          <option value="release">Release</option>
-                        </>
-                      )}
-                      {d.senior && (
-                        <option value="reassign">Senior reassignment</option>
-                      )}
-                    </select>
-                    <select name="target" aria-label="Recipient">
-                      <option value="">Choose recipient for transfer</option>
-                      {Object.entries(d.roster ?? {})
-                        .filter(([id]) => id !== owner)
-                        .map(([id, name]) => (
-                          <option key={id} value={id}>
-                            {name}
-                          </option>
-                        ))}
-                    </select>
-                    <label>
-                      Reason or document request
-                      <input required name="reason" maxLength={500} />
-                    </label>
-                    <button disabled={busy}>Apply</button>
-                  </form>
-                </details>
+                <ManageReview
+                  d={d}
+                  api={api}
+                  owned={mine && !pending}
+                  refresh={reload}
+                  done={done}
+                  busy={busy}
+                />
               )}
             </>
           )}
@@ -303,14 +199,7 @@ export function Operations({
                 onSubmit={(e) => {
                   e.preventDefault();
                   const values = new FormData(e.currentTarget);
-                  if (
-                    finalized &&
-                    !confirm(
-                      "Create a separate assessment? The recorded decision and submission stay unchanged.",
-                    )
-                  )
-                    return;
-                  void run(async () => {
+                  const upload = async () => {
                     await api("/reassess", {
                       scope: "evidence",
                       finalized,
@@ -334,8 +223,10 @@ export function Operations({
                       },
                     });
                     set([]);
-                    reload();
-                  });
+                    done("Supporting documents received. Reassessment queued.");
+                  };
+                  if (finalized) ask(() => upload);
+                  else void run(upload);
                 }}
               >
                 <label>

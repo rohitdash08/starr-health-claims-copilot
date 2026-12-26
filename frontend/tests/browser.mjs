@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
-let submitted = 0,
+let transfers = 0,
+  submitted = 0,
   reads = 0,
   retried = 0,
   signedIn = false;
@@ -35,6 +36,8 @@ const server = createServer(async (req, res) => {
   if (path === "/desk/queue")
     return json({
       rows,
+      billed_total: "12345678.90",
+      payable_total: "9876543.21",
       counts: [12, 12, 0, 0, 0],
       distribution: { approve: 12, partial: 0, query: 0, reject: 0 },
     });
@@ -51,8 +54,76 @@ const server = createServer(async (req, res) => {
     retried++;
     return json({ job });
   }
+  if (path === "/desk/" + job + "/assignment") {
+    let body = "";
+    for await (const data of req) body += data;
+    assert.deepEqual(JSON.parse(body), {
+      action: "reassign",
+      target: "officer1",
+      reason: "Cover leave",
+      ownership: 3,
+      revision: 0,
+    });
+    transfers++;
+    await sleep(100);
+    if (transfers === 1) res.statusCode = 409;
+    return json({});
+  }
+  if (path === "/desk/" + job + "/assist")
+    return json({
+      summary: "Synthetic finding",
+      mode: "fallback",
+      diagnostic: "saturated",
+      evidence: [
+        {
+          source: "bill",
+          text: "patient name: Example Patient",
+          ordinal: 0,
+          page: 1,
+          line: 0,
+        },
+        {
+          source: "bill · OCR",
+          text: "Example Patient",
+          ordinal: 0,
+          page: 1,
+          line: 0,
+        },
+      ],
+    });
+  if (path === "/desk/" + rows[1].job)
+    return json({
+      ...rows[1],
+      audit: [],
+      history: [],
+      assessment: {
+        result: {
+          fields: { patient_name: "Second patient" },
+          decision: "approve",
+          payable_amount: 1,
+          fraud_flags: [],
+        },
+        documents: { pages: [] },
+        ledger: [],
+        citations: [],
+        reasons: [],
+      },
+    });
   if (path === "/desk/" + job) {
-    const base = { ...rows[0], audit: [], history: [], can_submit: false };
+    const base = {
+      ...rows[0],
+      ...(signedIn
+        ? {
+            senior: true,
+            assigned_to: transfers >= 2 ? "officer1" : "officer2",
+            ownership: transfers >= 2 ? 4 : 3,
+            roster: { officer1: "Officer One", officer2: "Officer Two" },
+          }
+        : {}),
+      audit: [],
+      history: [],
+      can_submit: false,
+    };
     if (submitted && ++reads === 1)
       return json({
         ...base,
@@ -202,13 +273,18 @@ try {
       );
       console.log(selector, width, metrics);
       assert.ok(metrics[0] <= width);
+      assert.ok(
+        await run(
+          "Array.from(document.querySelectorAll('.money-grid strong,.totals b')).every(el=>getComputedStyle(el).whiteSpace==='nowrap')",
+        ),
+      );
       if (width === 1366 && selector === ".queue") assert.ok(metrics[1] >= 6);
     }
   }
   await send("Page.navigate", { url: base + "/" });
   await dimensions(".landing");
   await run("document.querySelector('.hero a').click()");
-  await see(".overview");
+  await dimensions(".overview");
   await run("document.querySelector('button[title=\"Claims queue\"]').click()");
   await dimensions(".queue");
   assert.equal(
@@ -225,6 +301,42 @@ try {
     ),
     false,
   );
+  await see(".viewer-tools");
+  await run(
+    "document.querySelector('.patient-header button').focus();document.querySelector('.patient-header button').click()",
+  );
+  await see(".claim-help textarea");
+  assert.ok(await run("!document.querySelector('dialog[open]')"));
+  await run("document.querySelector('.help-quick button').click()");
+  await see(".exchange details");
+  await run(
+    "document.querySelector('.exchange summary').click();document.querySelector('.citation button').click()",
+  );
+  await see(".paper .mark");
+  const tab = (label) =>
+    run(
+      "Array.from(document.querySelectorAll('.detail-tabs button')).find(b=>b.textContent===" +
+        JSON.stringify(label) +
+        ").click()",
+    );
+  await tab("History");
+  await see("[hidden] .claim-help");
+  await tab("Assistant");
+  await until(() =>
+    run(
+      "document.querySelector('.chat-log').innerText.includes('Synthetic finding')",
+    ),
+  );
+  await dimensions(".claim-help");
+  await run("location.hash='/sample/" + rows[1].job + "'");
+  await until(() =>
+    run(
+      "document.querySelector('.patient-header h1')?.innerText==='Second patient'",
+    ),
+  );
+  await tab("Assistant");
+  await see(".claim-help textarea");
+  assert.equal(await run("!!document.querySelector('.exchange')"), false);
   signedIn = true;
   await run("location.hash='/desk/queue'");
   await see(".desk-title button:not(.ghost)");
@@ -263,6 +375,39 @@ try {
       "document.querySelector('.detail-tabs').innerText.includes('Decision')",
     ),
   );
+  await see(".manage-review form");
+  const startTransfer = () =>
+    run(`(()=>{const panel=document.querySelector('.manage-review');panel.open=true;
+ const form=panel.querySelector('form');form.elements.target.value='officer1';form.elements.reason.value='Cover leave';
+ form.querySelector('button').focus();form.requestSubmit()})();`);
+  await startTransfer();
+  await see(".action-dialog[open]");
+  assert.ok(await run("document.activeElement.textContent==='Cancel'"));
+  assert.ok(
+    await run(
+      "['Example Patient','Synthetic-0','Officer Two','Officer One','Cover leave'].every(x=>document.querySelector('.action-dialog').innerText.includes(x))",
+    ),
+  );
+  const approve = () =>
+    run(
+      "document.querySelector('.action-dialog footer button:last-child').click()",
+    );
+  await run(
+    "(()=>{const button=document.querySelector('.action-dialog footer button:last-child');button.click();button.click()})()",
+  );
+  await until(() =>
+    run(
+      "document.querySelector('.action-dialog').innerText.includes('Refresh claim')",
+    ),
+  );
+  assert.equal(transfers, 1);
+  await approve();
+  await until(() => run("!document.querySelector('.action-dialog')"));
+  await startTransfer();
+  await see(".action-dialog[open]");
+  await approve();
+  await see(".saved-notice");
+  assert.equal(transfers, 2);
   console.log(
     "Synthetic upload, refresh, viewer and officer smoke checks passed",
   );

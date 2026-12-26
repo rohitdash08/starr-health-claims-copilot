@@ -58,16 +58,29 @@ export function Performance({ api, data }: { api: Api; data: Queue }) {
   return (
     <section className="panel pad workload">
       <h2>Live workload</h2>
-      <p>
-        {data.assigned} assigned · {data.unassigned} unassigned · {data.waiting}{" "}
-        awaiting evidence · {data.escalated} pending senior review
-      </p>
-      <p>
-        {data.refreshing} reassessing · Mean initial processing{" "}
-        {data.processing_seconds == null
-          ? "unavailable"
-          : duration(Number(data.processing_seconds))}
-      </p>
+      {data.counts[0] === 0 && <p>No matching claims.</p>}
+      <dl className="work-metrics">
+        {(
+          [
+            ["Assigned", data.assigned],
+            ["Unassigned", data.unassigned],
+            ["Awaiting evidence", data.waiting],
+            ["Pending senior review", data.escalated],
+            ["Reassessing", data.refreshing],
+            [
+              "Mean processing",
+              data.processing_seconds == null
+                ? null
+                : duration(Number(data.processing_seconds)),
+            ],
+          ] as const
+        ).map(([label, value]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{value ?? "Unavailable"}</dd>
+          </div>
+        ))}
+      </dl>
       <div aria-live="polite">
         {Object.entries(data.activity ?? {}).map(([label, n]) => (
           <span key={label} className="badge">
@@ -76,9 +89,15 @@ export function Performance({ api, data }: { api: Api; data: Queue }) {
         ))}
       </div>
       <details>
-        <summary>Officer performance</summary>
+        <summary>{team ? "Team performance" : "My performance"}</summary>
         {data.senior && (
-          <button className="ghost" onClick={() => toggle(!team)}>
+          <button
+            className="ghost"
+            onClick={() => {
+              set(undefined);
+              toggle(!team);
+            }}
+          >
             {team ? "My performance" : "Team performance"}
           </button>
         )}
@@ -88,6 +107,8 @@ export function Performance({ api, data }: { api: Api; data: Queue }) {
           </p>
         ) : !stats ? (
           <p role="status">Loading performance…</p>
+        ) : !stats.rows.length ? (
+          <p>No performance records available.</p>
         ) : (
           <>
             <p>

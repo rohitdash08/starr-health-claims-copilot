@@ -55,7 +55,7 @@ export default function Landing({
         <section>
           <small>HEALTH INSURANCE • CLAIMS REVIEW</small>
           <h1>
-            Review health claims <em>from evidence to decision.</em>
+            Health claims review, <em>from evidence to decision.</em>
           </h1>
           <p>
             Check the original bill, trace deductions to policy clauses and
@@ -74,7 +74,9 @@ export default function Landing({
           )}
         </section>
         <section className="workflow panel">
-          <small>THE CLAIM REVIEW WORKFLOW</small>
+          <small>
+            CLAIM REVIEW · STEP {active + 1} OF {workflow.length}
+          </small>
           <div className="example">
             <small>ILLUSTRATIVE BILL &middot; SYNTHETIC</small>
             <div>

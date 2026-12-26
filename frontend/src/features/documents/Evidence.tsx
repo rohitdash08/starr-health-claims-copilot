@@ -1,5 +1,13 @@
 import { useState, useEffect, useRef } from "react";
-import { ZoomIn, ZoomOut } from "lucide-react";
+import { IconButton } from "../../components/ui";
+import {
+  RotateCw,
+  Maximize,
+  Minimize,
+  MoveHorizontal,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
 import type { Api } from "../../services/api";
 import { rupees, type Page } from "../claims/domain";
 function Preview({
@@ -44,43 +52,73 @@ function Preview({
     mark.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   useEffect(() => {
     focus();
-  }, [line, zoom]);
+  }, [line, zoom, turn]);
+  const [full, expand] = useState(!!document.fullscreenElement),
+    [failure, report] = useState("");
+  const toolbar = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const bar = toolbar.current!;
+    function changed() {
+      const enabled = document.fullscreenElement === bar.closest(".evidence");
+      expand(enabled);
+      if (!document.fullscreenElement)
+        bar.querySelector<HTMLButtonElement>("[data-expand]")?.focus();
+    }
+    document.addEventListener("fullscreenchange", changed);
+    return () => document.removeEventListener("fullscreenchange", changed);
+  }, []);
+  async function resize() {
+    report("");
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await toolbar.current!.closest(".evidence")!.requestFullscreen();
+    } catch {
+      report(
+        "Fullscreen unavailable. Try opening the claim in a supported browser.",
+      );
+    }
+  }
   return (
     <>
-      <aside style={{ flexWrap: "wrap" }}>
-        <button className="ghost" onClick={() => rotate((x) => (x + 1) % 4)}>
-          Rotate
-        </button>
-        <button
-          className="ghost"
-          onClick={(e) => {
-            const panel = e.currentTarget.closest(".evidence");
-            if (document.fullscreenElement) void document.exitFullscreen();
-            else if (panel?.requestFullscreen) void panel.requestFullscreen();
-          }}
+      <div
+        role="group"
+        ref={toolbar}
+        aria-label="Evidence viewer controls"
+        className="viewer-tools"
+      >
+        <IconButton
+          label="Rotate clockwise"
+          onClick={() => rotate((x) => (x + 1) % 4)}
         >
-          Fullscreen · Esc
-        </button>
-        <button
-          className="ghost"
-          aria-label="Zoom out"
-          onClick={() => z(Math.max(75, zoom - 25))}
+          <RotateCw />
+        </IconButton>
+        <IconButton
+          label="Zoom out"
+          disabled={zoom <= 75}
+          onClick={() => z(zoom - 25)}
         >
           <ZoomOut />
-        </button>
-        {src && src !== "error" && <img className="thumb" alt="" src={src} />}
-        {zoom}%
-        <button
-          className="ghost"
-          aria-label="Zoom in"
-          onClick={() => z(Math.min(300, zoom + 25))}
+        </IconButton>
+        <output aria-label="Zoom">{zoom}%</output>
+        <IconButton
+          label="Zoom in"
+          disabled={zoom >= 300}
+          onClick={() => z(zoom + 25)}
         >
           <ZoomIn />
-        </button>
-        <button className="ghost" onClick={() => z(100)}>
-          Fit to width
-        </button>
-      </aside>
+        </IconButton>
+        <IconButton label="Fit to width" onClick={() => z(100)}>
+          <MoveHorizontal />
+        </IconButton>
+        <IconButton
+          data-expand
+          label={full ? "Exit fullscreen (Esc)" : "Fullscreen"}
+          onClick={resize}
+        >
+          {full ? <Minimize /> : <Maximize />}
+        </IconButton>
+      </div>
+      {failure && <p role="alert">{failure}</p>}
       <p>
         {row
           ? row.text + " · OCR confidence " + Math.round(row.confidence) + "%"

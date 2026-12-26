@@ -1,3 +1,4 @@
+import { deductions } from "./deductions";
 import { ScanLine, ArrowRight } from "lucide-react";
 import {
   type Detail,
@@ -76,23 +77,11 @@ function DeductionDetails({ a }: { a: Assessment }) {
     a.ledger.some((x) => x.pre_cap == null)
   )
     return null;
-  const room = a.ledger
-    .filter((x) => x.clauses?.some((c) => c === "4.1" || c === "4.2"))
-    .reduce((total, x) => total + paise(x.billed) - paise(x.pre_cap!), 0);
-  const shared = a.ledger.reduce(
-    (total, x) => total + paise(x.pre_cap!) - paise(x.payable),
-    0,
-  );
-  const labels = Object.entries({
-    "4.3": "Sub-limit",
-    "6.1": "Co-pay",
-    "1.3": "Sum insured limit",
-  })
-    .filter(([code]) => a.ledger.some((x) => x.clauses?.includes(code)))
-    .map(([, label]) => label);
+  const { room, shared, labels, adjustment } = deductions(a);
   if (room <= 0 && (!labels.length || shared <= 0)) return null;
   return (
-    <div className="deductions">
+    <details className="deductions">
+      <summary>Deduction breakdown</summary>
       {room > 0 && (
         <p>
           Room and proportional deductions <b>{rupees(room / 100)}</b>
@@ -103,10 +92,15 @@ function DeductionDetails({ a }: { a: Assessment }) {
           Shared deductions ({labels.join(", ")}) <b>{rupees(shared / 100)}</b>
         </p>
       )}
+      {adjustment !== 0 && (
+        <p>
+          Line rounding adjustment <b>{rupees(adjustment / 100)}</b>
+        </p>
+      )}
       <small>
         Included in other deductions. Based on displayed line amounts.
       </small>
-    </div>
+    </details>
   );
 }
 

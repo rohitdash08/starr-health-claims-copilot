@@ -9,7 +9,7 @@
   padding: 0.45rem 0;
 }
 .operations form,
-.operations > div {
+.operations > div:not(.lifecycle) {
   display: flex;
   flex-wrap: wrap;
   gap: 0.65rem;
@@ -31,16 +31,6 @@
   margin: 0.35rem 0;
 }
 
-.evidence:fullscreen {
-  background: white;
-  overflow: auto;
-  padding: 1rem;
-}
-.evidence:fullscreen .paper {
-  max-height: 75vh;
-  height: 75vh;
-}
-
 .desk .review-column .detail-tabs {
   position: sticky;
   top: 0;
@@ -56,5 +46,164 @@
 }
 .desk .case-overview .money-grid strong {
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+.lifecycle {
+  border-block: 1px solid var(--line);
+  padding: 8px 0;
+  margin-bottom: 6px;
+}
+.phase-info {
+  display: flex;
+  gap: 6px 18px;
+  flex-wrap: wrap;
+  align-items: center;
+  color: var(--slate);
+  font-size: 13px;
+}
+.phase-info strong {
+  color: var(--navy);
+}
+.lifecycle > ol {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 112px), 1fr));
+  gap: 4px;
+  padding: 0;
+  margin: 8px 0 0;
+}
+.lifecycle > ol li {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px;
+  border-top: 3px solid currentColor;
+  background: #f5f8fb;
+  color: #536376;
+  font-size: 12px;
+  font-weight: 650;
+}
+.lifecycle li svg {
+  flex: none;
+}
+.lifecycle li small {
+  font-weight: 450;
+  margin: 0;
+  text-transform: capitalize;
+  color: inherit;
+}
+.lifecycle li[data-state="completed"] {
+  color: #08695d;
+}
+.lifecycle li:is([data-state="active"], [data-state="reassessing"]) {
+  background: #e4f3ff;
+  color: #125584;
+}
+.lifecycle li:is([data-state="failed"], [data-state="attention"]) {
+  color: #982819;
+  background: #fff3ef;
+}
+.lifecycle li[data-state="unavailable"] {
+  border-top-style: dashed;
+}
+.operations .manage-review form {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+  align-items: end;
+}
+.manage-review label {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 155px;
+  min-width: 0;
+  font-size: 13px;
+}
+.manage-review label.review-reason {
+  flex: 2 1 250px;
+}
+.manage-review :is(textarea, select) {
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  padding: 7px;
+}
+.manage-review textarea {
+  height: 3.7rem;
+  resize: vertical;
+}
+.saved-notice {
+  background: #def7ee;
+  color: #075548;
+  padding: 10px 14px;
+  border-radius: 6px;
+}
+
+.patient-header {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.patient-header > div {
+  flex: 1 1 290px;
+  min-width: 0;
   overflow-wrap: anywhere;
+}
+.patient-header button {
+  flex: none;
+}
+.desk .panel.operations {
+  padding: 10px 14px;
+}
+.desk .case-overview .money-grid > div {
+  grid-template-rows: 1fr auto;
+}
+
+.activity-log {
+  list-style: none;
+  padding: 0 0 0 12px;
+  overflow-wrap: anywhere;
+}
+.activity-log li {
+  position: relative;
+  border-left: 1px solid var(--line);
+  padding: 0 0 18px 17px;
+  line-height: 1.55;
+}
+.activity-log svg {
+  position: absolute;
+  left: -9px;
+  top: 2px;
+  background: white;
+  color: var(--teal);
+}
+.activity-log [data-state="Failed"] svg {
+  color: #a53120;
+}
+.activity-log [data-state="Pending"] svg {
+  color: #885409;
+}
+.activity-log time,
+.activity-log dt {
+  color: var(--slate);
+  font-size: 12px;
+}
+.activity-log dl {
+  margin: 6px 0;
+  background: #f5f8fb;
+  padding: 8px;
+}
+.activity-log dl div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+}
+.activity-log dt {
+  flex: 1 1 110px;
+}
+.activity-log dd {
+  flex: 2 1 130px;
+  margin: 0;
 }

@@ -54,6 +54,7 @@ export type Detail = Pick<
   ownership?: number;
   review_state?: string;
   roster?: Record<string, string>;
+  officer_roles?: Record<string, "senior" | "officer">;
   senior?: boolean;
   processing_started?: string;
   ready_at?: string;
@@ -78,11 +79,15 @@ export type Detail = Pick<
       target?: string;
       from?: string;
       failure?: string;
+      attempt?: number;
+      change?: { field: string; value: unknown };
+      prior_value?: unknown;
       revision?: number;
       request_id?: number;
       reason?: string;
       before?: Pick<Action, "decision" | "payable_amount">;
-      after?: Action;
+      decision?: string;
+      after?: Action & { revision?: number };
     };
   }[];
   assessment: null | {

@@ -1,71 +1,119 @@
 .claim-help {
-  margin-top: 16px;
-  border-color: #bbdcd9;
-}
-.claim-help > summary {
   display: flex;
-  gap: 10px;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--navy);
+}
+.help-head,
+.chat-compose form,
+.help-quick {
+  display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  background: #effaf8;
-  color: #09645c;
-  padding: 14px 18px;
+  gap: 6px;
 }
-.claim-help > summary span {
-  font-size: 12px;
-  color: #455e69;
-  font-weight: 500;
+.help-head {
+  background: #eef9f7;
+  padding: 8px;
+  color: #075e59;
+  border-radius: 6px;
 }
-.claim-help > summary:after {
-  content: "+";
-  font-size: 18px;
+.help-head small {
+  display: block;
+}
+.help-head button {
   margin-left: auto;
 }
-.claim-help[open] > summary:after {
-  content: "−";
+.chat-log {
+  height: clamp(220px, 37dvh, 540px);
+  overflow: auto;
+  padding: 8px 4px;
+  scrollbar-gutter: stable;
 }
-.help-body {
-  padding: 16px 18px;
-  overflow-wrap: anywhere;
+.chat-wide .chat-log {
+  height: 55dvh;
 }
-.help-body form,
-.help-quick {
-  display: flex;
-  gap: 8px;
+.exchange {
+  padding-bottom: 10px;
 }
-.help-body form input {
+.claim-help p {
+  white-space: pre-wrap;
+  line-height: 1.5;
+  margin: 6px 0;
+}
+.claim-help .question {
+  width: fit-content;
+  max-width: 90%;
+  margin: 6px 0 10px auto;
+  padding: 7px 11px;
+  border-radius: 9px 9px 0 9px;
+  background: #163e58;
+  color: white;
+}
+.claim-help summary {
+  cursor: pointer;
+  color: #00655d;
+  padding: 7px 0;
+  font-size: 13px;
+  font-weight: 650;
+}
+.citation {
+  border-left: 2px solid #a4dcd7;
+  padding-left: 10px;
+}
+.citation strong {
+  color: #795003;
+  font-size: 12px;
+}
+.chat-compose {
+  position: sticky;
+  bottom: 0;
+  padding: 8px 0;
+  background: white;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--slate);
+}
+.chat-compose textarea {
+  resize: vertical;
   min-width: 0;
+  flex: 1;
+  min-height: 54px;
 }
-.help-body form > button {
+.chat-compose form {
+  margin-top: 6px;
+}
+.chat-compose form button,
+.help-head button {
   width: auto;
+  flex: none;
 }
 .help-quick {
   flex-wrap: wrap;
-  margin-top: 10px;
+  margin-bottom: 6px;
 }
-.help-quick button {
-  padding: 7px 10px;
+.desk .help-quick button.ghost {
+  padding: 4px 7px;
+  border-radius: 14px;
   font-size: 12px;
-  white-space: normal;
+  min-height: 30px;
 }
-.help-body p {
-  margin: 8px 0 0;
+@media (min-width: 1241px) {
+  .desk .split.chat-wide {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.72fr) minmax(0, 1.65fr);
+  }
 }
-.help-turn {
-  border-top: 1px solid #e2e8ef;
-  padding: 12px 0;
-  margin-top: 10px;
-}
-.help-turn article {
-  padding: 12px 14px;
-  background: #f5f8fa;
-  border-radius: 8px;
-  margin-top: 8px;
-}
-.help-turn article p {
-  white-space: pre-wrap;
-  color: #26435b;
-}
-.help-turn .link {
-  padding: 8px 0 0;
+@media (max-width: 740px) {
+  .chat-log {
+    height: 42dvh;
+  }
+  .chat-compose {
+    position: static;
+  }
+  .chat-wide .chat-log {
+    height: 62dvh;
+  }
+  .chat-compose textarea {
+    font-size: 16px;
+  }
 }
