@@ -59,6 +59,23 @@ def mount(app: FastAPI) -> None:
     if not users or any(len(p) < 16 for p in users.values()):
         raise ValueError("Configure unique officer passwords of 16+ characters")
 
+    # Presentation only. Never use titles to infer permissions.
+    profiles = {
+        "officer1": ["Aarav Sharma", "Senior Claims Officer"],
+        "officer2": ["Priya Mehta", "Senior Claims Officer"],
+        "officer3": ["Rahul Verma", "Claims Officer"],
+        "officer4": ["Neha Singh", "Claims Officer"],
+        "officer5": ["Arjun Patel", "Claims Officer"],
+    }
+    overrides = json.loads(os.getenv("CLAIMIQ_OFFICER_PROFILES") or "{}")
+    if not isinstance(overrides, dict) or any(
+        not isinstance(v, list)
+        or len(v) != 2
+        or not all(isinstance(part, str) and 0 < len(part.strip()) <= 80 for part in v)
+        for v in overrides.values()
+    ):
+        raise ValueError("Officer profiles must map IDs to [name, title]")
+    profiles.update(overrides)
     public_samples = os.getenv("CLAIMIQ_SAMPLE_VIEWER") == "true"
     viewer = "sample-viewer"
 
@@ -95,8 +112,10 @@ def mount(app: FastAPI) -> None:
         if request.method == "POST" and request.headers.get("X-ClaimIQ") != "desk":
             raise HTTPException(403)
         if credentials is None:
-            if request.headers.get("authorization") or not request.url.path.startswith(
-                "/desk/"
+            route = request.scope["route"].path
+            if request.headers.get("authorization") or not (
+                route.startswith("/desk/")
+                or (route == "/desk" and request.method == "POST")
             ):
                 raise HTTPException(401)
             return current(request)
@@ -220,20 +239,50 @@ def mount(app: FastAPI) -> None:
                 raise HTTPException(409, "Claim ID already used")
             try:
                 with httpx.Client(timeout=90, trust_env=False) as client:
-                    call(
+                    receipt = call(
                         client,
                         "DOCUMENT",
                         f"/internal/upload/{job}",
                         {"files": data.files},
                     )
-            except httpx.HTTPError as e:
-                raise HTTPException(502, "Document upload failed") from e
+                    if receipt.get("received") != len(data.files):
+                        raise ValueError("Incomplete receipt")
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code in {413, 422}:
+                    raise HTTPException(
+                        exc.response.status_code, "Invalid documents"
+                    ) from None
+                raise HTTPException(502, "Document service unavailable") from None
+            except (httpx.HTTPError, ValueError):
+                raise HTTPException(502, "Document receipt unconfirmed") from None
             db.execute(
                 "UPDATE app.eval_intake SET received_at=now() WHERE job=%s", (job,)
             )
             db.execute(
                 """INSERT INTO app.claim_audit(job,actor,event,detail)
                 VALUES (%s,%s,'upload','{}')""",
+                (job, actor),
+            )
+        return {"job": str(job)}
+
+    @app.post("/desk/{job}/retry", status_code=202, include_in_schema=False)
+    def retry_manual(
+        job: UUID, actor: Annotated[str, Depends(officer)]
+    ) -> dict[str, str]:
+        # Preserve the attempt counter so a late worker cannot commit a stale result.
+        with psycopg.connect() as db:
+            updated = db.execute(
+                """UPDATE app.eval_intake SET status='processing',lease_until=NULL
+                   WHERE job=%s AND source='manual' AND status='failed'
+                   AND received_at IS NOT NULL AND reviewed_at IS NULL
+                   AND assessment IS NULL RETURNING job""",
+                (job,),
+            ).fetchone()
+            if not updated:
+                raise HTTPException(409, "Claim not eligible for retry")
+            db.execute(
+                """INSERT INTO app.claim_audit(job,actor,event,detail)
+                       VALUES (%s,%s,'retry','{}')""",
                 (job, actor),
             )
         return {"job": str(job)}
@@ -246,6 +295,9 @@ def mount(app: FastAPI) -> None:
         page: Annotated[int, Query(ge=1, le=1000000)] = 1,
         order: Literal["newest", "oldest", "elapsed"] = "newest",
         source: Literal["all", "manual", "eval", "sample"] = "all",
+        decision: Literal["all", "query", "approve", "reject", "partial"] = "all",
+        flagged: bool = False,
+        checks: bool = False,
     ) -> dict[str, Any]:
         if actor == viewer:
             source = "sample"
@@ -258,16 +310,27 @@ def mount(app: FastAPI) -> None:
               assessment->'result'->>'decision' AS decision,
               assessment->'result'->>'payable_amount' AS payable,
               assessment->'result'->'fraud_flags' AS flags,
+              assessment->'reasons' AS reasons,
+              assessment#>>'{result,fields,patient_name}' AS patient,
+              coalesce(assessment#>>'{result,fields,hospital_name}',
+                assessment#>>'{result,fields,hospital}') AS hospital,
+              assessment#>>'{result,fields,total_billed}' AS billed,
+              request->>'policy_number' AS policy_number,
               round(extract(epoch FROM
                  coalesce(reviewed_at,now())-created_at)) AS seconds,
               CASE WHEN reviewed_at IS NOT NULL THEN 3 WHEN status='ready' THEN 1
                    WHEN status='failed' THEN 4 ELSE 2 END AS bucket
               FROM app.eval_intake WHERE (%s='all' OR source=%s)
               AND strpos(lower(claim_id),lower(%s))>0
+              AND (%s='all' OR assessment->'result'->>'decision'=%s)
+              AND (NOT %s OR jsonb_array_length(assessment->'result'->'fraud_flags')>0)
+              AND (NOT %s OR jsonb_array_length(assessment->'reasons')>0)
             ), page_rows AS (
-              SELECT * FROM selected WHERE %s=0 OR bucket=%s ORDER BY
+              SELECT *,row_number() OVER (ORDER BY
               CASE WHEN %s='elapsed' THEN seconds END DESC,
-              CASE WHEN %s='oldest' THEN created_at END ASC,created_at DESC,job
+              CASE WHEN %s='oldest' THEN created_at END ASC,
+              created_at DESC,job) AS row_index
+              FROM selected WHERE %s=0 OR bucket=%s ORDER BY row_index
               LIMIT 12 OFFSET %s
             )
             SELECT ARRAY[count(*),count(*) FILTER(WHERE bucket=1),
@@ -275,29 +338,56 @@ def mount(app: FastAPI) -> None:
              count(*) FILTER(WHERE bucket=4)] AS counts,
              count(*) FILTER(WHERE jsonb_array_length(flags)>0) AS flagged,
              count(*) FILTER(WHERE decision='query') AS queries,
+             count(*) FILTER(WHERE bucket=1 AND jsonb_array_length(reasons)>0)
+                AS pending_checks,
+             count(*) FILTER(WHERE bucket=1 AND jsonb_array_length(flags)>0)
+                AS pending_flags,
+             count(*) FILTER(WHERE bucket=1 AND decision='query') AS pending_queries,
+             jsonb_build_object(
+               'approve',count(*) FILTER(WHERE decision='approve'),
+               'partial',count(*) FILTER(WHERE decision='partial'),
+               'reject',count(*) FILTER(WHERE decision='reject'),
+               'query',count(*) FILTER(WHERE decision='query')
+             ) AS distribution,
+             sum(billed::numeric) AS billed_total,
+             sum(payable::numeric) AS payable_total,
              round(avg(seconds) FILTER(WHERE bucket=3)) AS average,
-             coalesce((SELECT jsonb_agg((to_jsonb(p)-'bucket') ||
-                 jsonb_build_object('_coverage',(
+             coalesce((SELECT jsonb_agg((to_jsonb(p)-'bucket'-'row_index') ||
+                 jsonb_build_object('officer_decision',review.decision,'_coverage',(
                   SELECT e.assessment - 'documents' FROM app.eval_intake e
-                  WHERE e.job=p.job AND p.decision='approve')))
-                 FROM page_rows p),
+                  WHERE e.job=p.job AND p.decision='approve')) ORDER BY p.row_index)
+                 FROM page_rows p LEFT JOIN (
+                   SELECT DISTINCT ON (job) job,detail#>>'{after,decision}' AS decision
+                   FROM app.claim_audit WHERE event='review' AND NOT %s
+                   AND job IN (SELECT job FROM page_rows) ORDER BY job,id DESC
+                 ) review ON review.job=p.job),
               '[]'::jsonb) AS rows FROM selected""",
                 (
                     source,
                     source,
                     q.strip(),
-                    stage,
-                    stage,
+                    decision,
+                    decision,
+                    flagged,
+                    checks,
                     order,
                     order,
+                    stage,
+                    stage,
                     (page - 1) * 12,
+                    actor == viewer,
                 ),
             ).fetchone()
             assert row is not None
-            row["operator"] = actor in os.getenv(
+            if actor != viewer:
+                row["profile"] = profiles.get(actor, [actor, "Claims Officer"])
+            row["operator"] = actor != viewer and actor in os.getenv(
                 "CLAIMIQ_REASSESS_OPERATORS", ""
             ).split(",")
             for entry in row["rows"]:
+                if actor == viewer:
+                    entry.pop("policy_number", None)
+                    entry.pop("officer_decision", None)
                 entry["eligible_in_full"] = eligible_in_full(
                     entry.pop("_coverage", None)
                 )
@@ -348,7 +438,10 @@ def mount(app: FastAPI) -> None:
         with psycopg.connect(row_factory=dict_row) as db:
             db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             row = db.execute(
-                """SELECT job,claim_id,status,source,assessment,reviewed_at
+                """SELECT job,claim_id,status,source,assessment,reviewed_at,
+                request->>'policy_number' AS policy_number, attempts,
+                CASE WHEN status='processing' AND attempts=0 THEN 'queued'
+                     ELSE status END AS processing_stage
                 FROM app.eval_intake WHERE job=%s""",
                 (job,),
             ).fetchone()
@@ -367,6 +460,10 @@ def mount(app: FastAPI) -> None:
                 row["source"] == "manual" and os.getenv("STARR_ENABLE_SUBMIT") == "true"
             )
             if actor == viewer:
+                row.pop("policy_number", None)
+                if row.get("assessment"):
+                    row["assessment"].pop("confirmed", None)
+                    row["assessment"].pop("provenance", None)
                 row["audit"] = []
                 return row
             row["operator"] = actor in os.getenv(
@@ -407,6 +504,32 @@ def mount(app: FastAPI) -> None:
             media_type="image/png",
             headers={"Cache-Control": "no-store"},
         )
+
+    @app.post("/desk/{job}/member", dependencies=auth, include_in_schema=False)
+    def member(job: UUID, response: Response) -> dict[str, str]:
+        """Officer-initiated comparison only. Never accept a caller-supplied policy."""
+        response.headers["Cache-Control"] = "no-store"
+        with psycopg.connect(connect_timeout=4) as db:
+            row = db.execute(
+                """SELECT request->>'policy_number' FROM app.eval_intake
+                   WHERE job=%s AND status='ready'""",
+                (job,),
+            ).fetchone()
+        if not row or not row[0]:
+            raise HTTPException(404)
+        try:
+            with httpx.Client(timeout=90, trust_env=False) as client:
+                policy = call(
+                    client, "INTEGRATION", "/internal/lookup", {"policy_number": row[0]}
+                )
+            if policy.get("PolicyNumber") != row[0] or not policy.get("MemberName"):
+                raise ValueError("Invalid member")
+            return {
+                "name": str(policy["MemberName"]),
+                "age": str(policy.get("Age") or ""),
+            }
+        except (ValueError, httpx.HTTPError):
+            raise HTTPException(503, "Member record unavailable") from None
 
     @app.post("/desk/{job}/name-read/{ordinal}/{page}/{line}", dependencies=auth)
     async def reread(
