@@ -63,7 +63,8 @@ services:
       OFFICER_USERS: ${OFFICER_USERS:?Set officer accounts}
       ENABLE_EVAL_API: ${ENABLE_EVAL_API:-false}
       EVAL_PUBLIC_BASE: ${EVAL_PUBLIC_BASE:-http://127.0.0.1:8002}
-      EVAL_FILE_ORIGIN: ${EVAL_FILE_ORIGIN:-https://example.invalid}
+      EVAL_FILE_ORIGIN: ${EVAL_FILE_ORIGIN-https://example.invalid}
+      EVAL_FILE_ORIGINS: ${EVAL_FILE_ORIGINS-${EVAL_FILE_ORIGIN-https://example.invalid}}
   assessor:
     <<: *service
     build: ./services/claims-service
@@ -86,7 +87,8 @@ services:
       <<: [*doc, *broker]
       CLAIMS_INTERNAL_BASE: http://claims:8002
       INTAKE_KEY: ${INTAKE_KEY}
-      EVAL_FILE_ORIGIN: ${EVAL_FILE_ORIGIN:-https://example.invalid}
+      EVAL_FILE_ORIGIN: ${EVAL_FILE_ORIGIN-https://example.invalid}
+      EVAL_FILE_ORIGINS: ${EVAL_FILE_ORIGINS-${EVAL_FILE_ORIGIN-https://example.invalid}}
   document:
     <<: *service
     build: ./services/document-service
