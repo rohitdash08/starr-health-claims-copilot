@@ -564,3 +564,66 @@ body {
     padding-right: 108px;
   }
 }
+
+.desk .totals > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+.desk .totals > div b {
+  margin-left: auto;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.desk nav .profile {
+  text-align: left;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.workload {
+  margin-bottom: 1rem;
+  min-width: 0;
+}
+.workload summary {
+  cursor: pointer;
+  font-weight: 650;
+  padding: 0.6rem 0;
+}
+.workload .badge {
+  margin: 0.25rem;
+}
+.performance-grid {
+  overflow: auto;
+  margin-block: 1rem;
+}
+.performance-grid table {
+  width: 100%;
+  min-width: 36rem;
+  table-layout: auto;
+}
+.performance-grid caption {
+  text-align: left;
+  font-weight: 700;
+  padding: 0.5rem;
+  background: #e7f6f5;
+}
+.performance-grid :is(th, td) {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  padding: 0.55rem;
+  white-space: normal;
+}
+.performance-grid th:first-child {
+  text-align: left;
+}
+.help-body form {
+  align-items: center;
+  flex-wrap: wrap;
+}
+.help-body form input {
+  flex: 1 1 12rem;
+}

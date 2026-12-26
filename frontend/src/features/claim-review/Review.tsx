@@ -1,3 +1,5 @@
+import { Original } from "../documents/Original";
+import { Operations } from "./Operations";
 import { processingLabel } from "../claim-intake/submission";
 import { ClaimSummary, Ledger } from "./Presentation";
 import { Boundary, Loading } from "../../components/ui";
@@ -92,7 +94,11 @@ export function Review({
         if (processing(data.status) || processing(data.history?.[0]?.state))
           timer = window.setTimeout(read, 3000);
       } catch (e) {
-        if (active) err((e as Error).message);
+        if (active) {
+          err((e as Error).message);
+          if (!controller.signal.aborted)
+            timer = window.setTimeout(read, 12000);
+        }
       }
     }
     void read();
@@ -139,8 +145,10 @@ export function Review({
           ?.scrollIntoView({ block: "nearest" }),
       );
   };
+  const mine =
+    !!d && d.assigned_to === user && d.review_state !== "pending senior review";
   const canEdit =
-    !!d && mayReassess(d, demo) && !processing(d.history?.[0]?.state);
+    mine && !!d && mayReassess(d, demo) && !processing(d.history?.[0]?.state);
   const checks = a && r ? outstanding(r.fraud_flags, a.reasons) : [];
   if (!d && !error)
     return <Loading title="Loading recommendation and evidence…" />;
@@ -152,13 +160,44 @@ export function Review({
         Back to queue
       </button>
       <header>
-        <h1>{d?.claim_id ?? "Claim unavailable"}</h1>
+        <div>
+          <h1>
+            {r?.fields.patient_name || d?.claim_id || "Claim unavailable"}
+          </h1>
+          {d && (
+            <small>
+              {[
+                d.claim_id,
+                d.policy_number,
+                a?.citations[0]?.plan,
+                r?.fields.hospital_name ?? r?.fields.hospital,
+                r?.fields.admission_date,
+                r?.fields.discharge_date,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </small>
+          )}
+        </div>
         {d && (
           <span className="badge workflow-status">
             {stage(d)} · {demo ? "Read only" : readable(d.source)}
           </span>
         )}
       </header>
+      {d && (
+        <Operations
+          key={[job, user, d.ownership, d.history?.[0]?.revision].join("-")}
+          d={d}
+          user={user}
+          api={api}
+          reload={() => {
+            confirmReview(undefined);
+            bump((n) => n + 1);
+          }}
+          decision={() => openTab("Decision")}
+        />
+      )}
       {d && !a && (
         <section className="panel pad" role="status">
           <h2>{processingLabel(d.status, d.processing_stage)}</h2>
@@ -199,6 +238,7 @@ export function Review({
       )}
       {d && a && r && (
         <>
+          <ClaimSummary a={a} open={openTab} />
           <div className="split">
             <Boundary title="Loading source pages">
               <Evidence
@@ -318,13 +358,14 @@ export function Review({
                   Eligibility and payment remain unverified.
                 </p>
               )}
-              <ClaimSummary detail={d} a={a} open={openTab} />
-              {user !== "sample-viewer" && d.source !== "eval" && (
+
+              {!demo && d.source !== "eval" && (
                 <Refresh
                   ref={corrections}
                   api={api}
                   jobs={{ [job]: d.history?.[0]?.revision ?? 0 }}
                   detail={d}
+                  readOnly={!mine && !d.reviewed_at}
                   done={() => bump((n) => n + 1)}
                   view={view}
                 />
@@ -345,7 +386,22 @@ export function Review({
                 <Boundary title="Opening assistant">
                   <Assistant
                     claim={d.claim_id}
-                    key={a.documents.revision + "-" + d.history?.[0]?.revision}
+                    key={[
+                      user,
+                      job,
+                      d.successful_revision,
+                      a.documents.revision,
+                      d.history?.[0]?.revision,
+                      d.history?.[0]?.state,
+                    ].join("-")}
+                    suggestions={checks.map((x) => readable(x.code))}
+                    officer={user}
+                    revision={
+                      d.successful_revision ??
+                      d.history?.find((h) => h.state === "ready")?.revision ??
+                      0
+                    }
+                    policy={(clause) => openTab("Policy", clause)}
                     api={api}
                     job={job}
                     pages={pages}
@@ -378,7 +434,11 @@ export function Review({
                     className={tab === s ? "on" : ""}
                     onClick={() => openTab(s)}
                   >
-                    {s === "Checks" ? s + " (" + checks.length + ")" : s}
+                    {s === "Checks"
+                      ? s + " (" + checks.length + ")"
+                      : s === "Decision" && mine && !d.reviewed_at
+                        ? "Record decision"
+                        : s}
                   </button>
                 ))}
               </div>
@@ -404,6 +464,13 @@ export function Review({
                           {d.reviewed_at ? "At review" : "Open"}
                         </summary>
                         <p>{action}</p>
+                        <small>
+                          {r.decision === "query"
+                            ? "Blocks automatic clearance · officer verification required"
+                            : "Check before recording a decision"}{" "}
+                          {fields.length > 0 &&
+                            " · " + fields.map(readable).join(", ")}
+                        </small>
                         {canEdit && fields.length > 0 && (
                           <button
                             className="link"
@@ -535,9 +602,27 @@ export function Review({
                       open={n === 0}
                     >
                       <summary>
-                        {x.plan} § {x.clause} · Page {x.page}
+                        {x.plan} · {x.version || "Version unavailable"} §{" "}
+                        {x.clause}
                       </summary>
-                      <small>POLICY WORDING</small>
+                      <small>Assessment wording</small>
+                      {!demo && x.version && (
+                        <Original
+                          key={[
+                            job,
+                            d.history?.[0]?.revision,
+                            d.history?.[0]?.state,
+                            n,
+                          ].join("-")}
+                          api={api}
+                          path={path}
+                          index={n}
+                          revision={
+                            d.history?.find((h) => h.state === "ready")
+                              ?.revision ?? 0
+                          }
+                        />
+                      )}
                       <blockquote>
                         {x.quote || "Quotation unavailable"}
                       </blockquote>
@@ -583,7 +668,12 @@ export function Review({
                 d.audit.map((x, n) => (
                   <article key={n}>
                     <b>
-                      {x.actor} · {readable(x.event)}
+                      {x.actor} · {readable(x.event)}{" "}
+                      {x.event === "request" && "#" + x.id}{" "}
+                      {x.event === "resolve" && "#" + x.detail.request_id}
+                      {x.detail.from && " · From " + x.detail.from}{" "}
+                      {x.detail.target && " · To " + x.detail.target}{" "}
+                      {x.detail.reason && " · " + x.detail.reason}
                     </b>
                     <p>
                       {new Date(x.at).toLocaleString("en-IN", {
@@ -628,20 +718,30 @@ export function Review({
                     <p>{after?.reason}</p>
                     {d.source === "manual" &&
                       after &&
-                      after.decision !== "query" &&
-                      (d.can_submit ? (
-                        <CoreStatus
-                          key={revision}
-                          api={api}
-                          path={path}
-                          owner={review?.actor === user}
-                          busy={busy}
-                          send={() => void save("submit", {})}
-                        />
-                      ) : (
-                        <p>Core submission disabled for this deployment.</p>
-                      ))}
+                      after.decision !== "query" && (
+                        <>
+                          <CoreStatus
+                            key={revision}
+                            api={api}
+                            path={path}
+                            enabled={d.can_submit}
+                            owner={review?.actor === user}
+                            busy={busy}
+                            send={() => void save("submit", {})}
+                          />
+                          {!d.can_submit && (
+                            <p>Core submission disabled for this deployment.</p>
+                          )}
+                        </>
+                      )}
                   </article>
+                ) : !mine ||
+                  d.review_state === "awaiting evidence" ||
+                  d.history?.[0]?.state === "failed" ? (
+                  <p>
+                    Start or accept review and resolve outstanding requests or
+                    failed reassessments before deciding.
+                  </p>
                 ) : (
                   <form
                     key={d.history?.[0]?.revision ?? 0}
@@ -775,6 +875,7 @@ export function Review({
                 confirmReview(undefined);
                 void save("review", {
                   ...draft,
+                  ownership: d.ownership,
                   revision: d?.history?.[0]?.revision ?? 0,
                 });
               }}
@@ -805,9 +906,10 @@ export function Review({
 const statuses = {
   not_sent: "Awaiting submission",
   unconfirmed: "No reference returned. Check the sandbox before recovery.",
-  pending: "Awaiting verification",
-  attention: "Automatic checks stopped. Review the reference.",
-  matched: "Reference and amount verified",
+  pending: "Submitted · reconciliation pending",
+  attention:
+    "Submitted · reconciliation needs attention. Review the reference.",
+  matched: "Reconciled · reference and amount verified",
 };
 type Snapshot = {
   state: keyof typeof statuses;
@@ -825,6 +927,7 @@ function ist(value: string) {
   );
 }
 function CoreStatus({
+  enabled,
   api,
   path,
   owner,
@@ -833,6 +936,7 @@ function CoreStatus({
 }: {
   api: Api;
   path: string;
+  enabled: boolean;
   owner: boolean;
   busy: boolean;
   send: () => void;
@@ -863,7 +967,7 @@ function CoreStatus({
       clearTimeout(timer);
     };
   }, [api, path, tick]);
-  const action = coreAction(info?.state ?? "", owner);
+  const action = enabled && coreAction(info?.state ?? "", owner);
   return (
     <div className="core-card" data-state={info?.state}>
       <small>CORE SYSTEM · SOAP</small>

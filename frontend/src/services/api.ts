@@ -12,6 +12,8 @@ export class RequestError extends Error {
 function failure(status: number, upload: boolean) {
   const messages: Record<number, string> = {
     401: "Your session expired. Sign in again.",
+    429: "Assistant or desk busy. Wait five seconds before retrying.",
+    503: "Service unavailable. Retry in five seconds.",
     403: "You do not have permission to perform this action.",
     409: upload
       ? "Claim ID already exists. Search the queue before trying a different ID."
@@ -88,6 +90,17 @@ export function connect(user: string, password: string, logout: () => void) {
       if (path === "/session" && body)
         throw new RequestError(401, "Check your officer ID and password.");
       logout();
+    }
+    if (!response.ok && path === "/reassess" && response.status === 409) {
+      const reason = (await response.json().catch(() => null))?.detail;
+      if (
+        typeof reason === "string" &&
+        /duplicate|evidence|assignment/i.test(reason)
+      )
+        throw new RequestError(
+          409,
+          reason + ". Refresh the claim before retrying.",
+        );
     }
     if (!response.ok) throw failure(response.status, upload);
     return image ? ((await response.blob()) as T) : await response.json();

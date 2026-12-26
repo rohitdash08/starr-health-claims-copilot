@@ -1,3 +1,4 @@
+import { Performance } from "../features/dashboard/Performance";
 import { lazy, useEffect, useState, useRef } from "react";
 import {
   LayoutDashboard,
@@ -60,6 +61,7 @@ export default function Workspace({
     [filters, set] = useState(defaults(demo)),
     [compact, collapse] = useState(false),
     [dialog, show] = useState(""),
+    [epochs, remember] = useState<Record<string, number>>({}),
     [selection, select] = useState<Record<string, number>>({}),
     [tick, refresh] = useState(0),
     [error, fail] = useState(""),
@@ -153,13 +155,16 @@ export default function Workspace({
     : (data?.profile ?? [user, "Claims officer"]);
   const rows = data?.rows ?? [],
     selected = rows.filter(
-      (r) => r.job in selection && maySelect(r, demo, data?.operator),
+      (r) =>
+        r.job in selection &&
+        epochs[r.job] === r.ownership &&
+        maySelect(r, demo, data?.operator),
     );
   const count = data?.counts[filters.stage] ?? 0,
     pages = Math.max(1, Math.ceil(count / 12));
   function picker(
     name: string,
-    k: "source" | "decision" | "order" | "scope" | "stage",
+    k: "owner" | "source" | "decision" | "order" | "scope" | "stage",
     options: Record<string, string>,
   ) {
     return (
@@ -265,6 +270,9 @@ export default function Workspace({
               {error} <button onClick={reload}>Retry</button>
             </Alert>
           )}
+          {!demo && !queue && data && (
+            <Performance key={tick} api={api} data={data} />
+          )}
           {queue && (
             <div className="filters">
               <input
@@ -275,6 +283,12 @@ export default function Workspace({
                 maxLength={128}
                 onChange={(e) => change({ q: e.target.value })}
               />
+              {!demo &&
+                picker("Ownership", "owner", {
+                  all: "All officers",
+                  mine: "My claims",
+                  free: "Unassigned",
+                })}
               {picker("Status", "stage", Object.fromEntries(stages.entries()))}
               {!demo &&
                 picker("Source", "source", {
@@ -326,9 +340,12 @@ export default function Workspace({
                           </button>
                         )}
                       </header>
-                      {!!selected.length && (
+                      {!!data.senior && !!selected.length && (
                         <Refresh
                           api={api}
+                          versions={Object.fromEntries(
+                            selected.map((r) => [r.job, epochs[r.job]]),
+                          )}
                           jobs={Object.fromEntries(
                             selected.map((r) => [r.job, selection[r.job]]),
                           )}
@@ -344,12 +361,17 @@ export default function Workspace({
                         set={setHidden}
                         rows={rows}
                         viewer={demo}
-                        operator={!!data.operator}
+                        operator={!!data.senior}
                         selection={selection}
                         toggle={(r, on) => {
                           const next = { ...selection };
-                          if (on) next[r.job] = r.revision ?? 0;
-                          else delete next[r.job];
+                          if (on) {
+                            remember((old) => ({
+                              ...old,
+                              [r.job]: r.ownership ?? 0,
+                            }));
+                            next[r.job] = r.revision ?? 0;
+                          } else delete next[r.job];
                           select(next);
                         }}
                         open={open}

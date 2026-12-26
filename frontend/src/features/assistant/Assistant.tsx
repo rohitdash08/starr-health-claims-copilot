@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useEffect, useState } from "react";
 import { MessageSquareText, ArrowRight, ScanLine } from "lucide-react";
 import type { Api } from "../../services/api";
 import type { Page } from "../claims/domain";
@@ -13,6 +13,8 @@ type Fact = {
 };
 type Answer = {
   summary: string;
+  retry_after?: number;
+  diagnostic?: string;
   semantic?: boolean;
   evidence: Fact[];
   mode: "local" | "fallback" | "evidence";
@@ -20,12 +22,20 @@ type Answer = {
 type Turn = { question: string; answer: Answer };
 
 export function Assistant({
+  suggestions,
+  officer,
+  revision,
+  policy,
   claim,
   api,
   job,
   pages,
   view,
 }: {
+  suggestions: string[];
+  officer: string;
+  revision: number;
+  policy: (clause: string) => void;
   claim: string;
   api: Api;
   job: string;
@@ -35,20 +45,34 @@ export function Assistant({
   const [prompt, edit] = useState(""),
     [conversation, update] = useState<Turn[]>([]),
     [asking, pending] = useState(""),
-    [error, fail] = useState(false);
+    [error, fail] = useState("");
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => () => controller.current?.abort(), []);
   async function ask(question: string) {
-    if (!question.trim() || asking) return;
+    if (!question.trim() || asking || controller.current) return;
+    const c = new AbortController();
+    controller.current = c;
+    edit(question);
     pending(question.trim());
-    fail(false);
+    fail("");
     try {
-      const answer = await api<Answer>("/" + job + "/assist", {
-        question: question.trim(),
-      });
+      const answer = await api<Answer>(
+        "/" + job + "/assist",
+        {
+          question: question.trim(),
+          officer,
+          revision,
+        },
+        false,
+        { signal: AbortSignal.any([c.signal, AbortSignal.timeout(110000)]) },
+      );
+      if (c.signal.aborted) return;
       update((prev) => [{ question, answer }, ...prev].slice(0, 5));
       edit("");
-    } catch {
-      fail(true);
+    } catch (e) {
+      if (!c.signal.aborted) fail((e as Error).message);
     } finally {
+      controller.current = null;
       pending("");
     }
   }
@@ -80,6 +104,9 @@ export function Assistant({
         </form>
         <div className="help-quick">
           {[
+            ...suggestions
+              .slice(0, 1)
+              .map((x) => "What should I verify for " + x + "?"),
             "Why this payable amount?",
             "What needs review?",
             "Which policy clauses apply?",
@@ -100,12 +127,11 @@ export function Assistant({
             ? "Checking evidence…"
             : "Read-only · Verify every answer against the original documents."}
         </p>
-        {error && (
-          <p role="alert">
-            Could not retrieve this claim’s evidence. Reopen the claim and try
-            again.
-          </p>
+        {asking && (
+          <button onClick={() => controller.current?.abort()}>Cancel</button>
         )}
+        {error && <p role="alert">{error}</p>}
+        {error && <button onClick={() => void ask(prompt)}>Retry</button>}
         {conversation.map(({ question, answer }, idx) => (
           <details
             key={idx + "-" + question}
@@ -115,10 +141,31 @@ export function Assistant({
             <summary>{question}</summary>
             <small>
               {answer.mode === "local"
-                ? "Local AI explanation"
+                ? "Evidence ranked by local AI"
                 : "Evidence summary"}
             </small>
             <p>{answer.summary}</p>
+            {answer.mode === "fallback" && (
+              <div role="status" className="notice">
+                {[
+                  "saturated",
+                  "queue_timeout",
+                  "capacity_unavailable",
+                  "capacity",
+                ].includes(answer.diagnostic ?? "")
+                  ? "Assistant busy."
+                  : "Ranking unavailable."}{" "}
+                Showing matching evidence. Try again in{" "}
+                {answer.retry_after ?? 5} seconds.
+                <button
+                  className="ghost"
+                  disabled={!!asking}
+                  onClick={() => void ask(question)}
+                >
+                  Retry question
+                </button>
+              </div>
+            )}
             {answer.evidence.map((fact, n) => {
               const page = pages.find(
                 (p) => p.ordinal === fact.ordinal && p.page === fact.page,
@@ -127,6 +174,16 @@ export function Assistant({
                 <article key={n}>
                   <b>{fact.source}</b>
                   <p>{fact.text}</p>
+                  {fact.source.match(/§\s*([0-9.]+)/)?.[1] && (
+                    <button
+                      className="link"
+                      onClick={() =>
+                        policy(fact.source.match(/§\s*([0-9.]+)/)![1])
+                      }
+                    >
+                      Inspect policy
+                    </button>
+                  )}
                   {page && (
                     <button
                       type="button"

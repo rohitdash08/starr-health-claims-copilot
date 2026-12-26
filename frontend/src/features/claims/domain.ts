@@ -1,5 +1,11 @@
 import type { Revision, Correction } from "../reassessment/Refresh";
 export type Row = {
+  assigned_to?: string;
+  ownership?: number;
+  review_state?: string;
+  refresh_state?: string;
+  live_stage?: string;
+  received_at?: string;
   patient?: string | null;
   hospital?: string | null;
   policy_number?: string | null;
@@ -43,17 +49,38 @@ export type Detail = Pick<
   "job" | "claim_id" | "source" | "status" | "reviewed_at" | "eligible_in_full"
 > & {
   policy_number?: string;
+  assigned_to?: string;
+  assigned_at?: string;
+  ownership?: number;
+  review_state?: string;
+  roster?: Record<string, string>;
+  senior?: boolean;
+  processing_started?: string;
+  ready_at?: string;
+  created_at?: string;
   processing_stage?: string;
   attempts?: number;
+  successful_revision?: number;
   history?: Revision[];
+  inactive?: boolean;
+  inactive_hours?: number;
+  received_at?: string;
+  events?: { stage: string; at: string; revision: number; attempt: number }[];
   operator?: boolean;
   name_check?: boolean;
   can_submit: boolean;
   audit: {
+    id?: number;
     at: string;
     event: string;
     actor: string;
     detail: {
+      target?: string;
+      from?: string;
+      failure?: string;
+      revision?: number;
+      request_id?: number;
+      reason?: string;
       before?: Pick<Action, "decision" | "payable_amount">;
       after?: Action;
     };
@@ -80,6 +107,7 @@ export type Detail = Pick<
     }[];
     citations: {
       plan: string;
+      version?: string;
       clause: string;
       page: number;
       quote: string;
@@ -262,9 +290,25 @@ export function outstanding(flags: string[], reasons: string[]) {
   return [...new Set([...flags, ...reasons])].map((code) => {
     const field = code.replace(/^(missing|conflicting)_/, "");
     const checks: Record<string, [string, string[]]> = {
+      verify_replacement: [
+        "A revised bill was supplied. Compare invoice references and charges. Escalate before treating a bill as superseded.",
+        ["total_billed"],
+      ],
       verify_ocr_amount: [
         "The printed amount has competing readings. Compare each reading with the original total and itemised charges.",
         ["total_billed"],
+      ],
+      duplicate_bill: [
+        "Check the original invoice number, issuer and charges against the matching evidence. Escalate suspected reuse. Replacing a file does not clear a duplicate flag.",
+        ["total_billed", "patient_name"],
+      ],
+      verify_bill_count: [
+        "Check whether each invoice is a duplicate, a replacement or a separate charge. Request a consolidated itemised bill before relying on the provisional amount.",
+        ["total_billed"],
+      ],
+      impossible_dates: [
+        "Check chronology against admission and discharge originals. Correct only the misread date, then reassess.",
+        ["admission_date", "discharge_date"],
       ],
       verify_bill_total: [
         "Bill lines do not add up to the billed total. Compare the amounts and inspect missing or repeated charges.",

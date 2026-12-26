@@ -13,41 +13,20 @@ import {
 type Assessment = NonNullable<Detail["assessment"]>;
 import { Recommendation } from "../../components/ui";
 export function ClaimSummary({
-  detail,
   a,
   open,
 }: {
-  detail: Detail;
   a: Assessment;
   open: (tab: string) => void;
 }) {
   const f = a.result.fields;
   const checks = outstanding(a.result.fraud_flags, a.reasons);
   const { sum, gap, excluded, other } = amounts(a);
-  const plan = a.citations[0]?.plan;
   return (
     <section
       className="case-overview panel"
       aria-label="Recommendation summary"
     >
-      <div className="facts">
-        {[
-          ["Patient", f.patient_name],
-          ["Plan", plan],
-          ["Policy", detail.policy_number],
-          ["Hospital", f.hospital_name ?? f.hospital],
-          ["Admitted", f.admission_date],
-          ["Discharged", f.discharge_date],
-        ].map(
-          ([key, value]) =>
-            value != null && (
-              <div key={key}>
-                <span>{key}</span>
-                <b>{value}</b>
-              </div>
-            ),
-        )}
-      </div>
       <div className="money-grid">
         {[
           ["Total billed", f.total_billed],

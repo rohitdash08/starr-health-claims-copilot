@@ -1,0 +1,60 @@
+.operations {
+  margin-block: 0.65rem;
+  overflow-wrap: anywhere;
+}
+.operations summary {
+  cursor: pointer;
+  color: #006b69;
+  font-weight: 650;
+  padding: 0.45rem 0;
+}
+.operations form,
+.operations > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  align-items: center;
+}
+.operations details[open] {
+  flex-basis: 100%;
+}
+.operations form {
+  background: #f0f8f8;
+  padding: 1rem;
+  border: 1px dashed #568684;
+}
+.operations form > * {
+  max-width: 100%;
+}
+.operations small {
+  display: block;
+  margin: 0.35rem 0;
+}
+
+.evidence:fullscreen {
+  background: white;
+  overflow: auto;
+  padding: 1rem;
+}
+.evidence:fullscreen .paper {
+  max-height: 75vh;
+  height: 75vh;
+}
+
+.desk .review-column .detail-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: white;
+  padding-block: 0.4rem;
+}
+.desk .review-column :is(details, form, article) {
+  scroll-margin-top: 6rem;
+}
+.desk .case-overview .money-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+}
+.desk .case-overview .money-grid strong {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}

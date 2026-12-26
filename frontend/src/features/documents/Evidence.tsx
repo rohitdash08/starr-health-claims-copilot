@@ -14,6 +14,8 @@ function Preview({
   line: number;
 }) {
   const [src, set] = useState(""),
+    [turn, rotate] = useState(0),
+    [ratio, shape] = useState(1),
     [zoom, z] = useState(100),
     [attempt, retry] = useState(0);
   const mark = useRef<HTMLDivElement>(null);
@@ -45,7 +47,20 @@ function Preview({
   }, [line, zoom]);
   return (
     <>
-      <aside>
+      <aside style={{ flexWrap: "wrap" }}>
+        <button className="ghost" onClick={() => rotate((x) => (x + 1) % 4)}>
+          Rotate
+        </button>
+        <button
+          className="ghost"
+          onClick={(e) => {
+            const panel = e.currentTarget.closest(".evidence");
+            if (document.fullscreenElement) void document.exitFullscreen();
+            else if (panel?.requestFullscreen) void panel.requestFullscreen();
+          }}
+        >
+          Fullscreen · Esc
+        </button>
         <button
           className="ghost"
           aria-label="Zoom out"
@@ -73,24 +88,46 @@ function Preview({
       </p>
       <div className="paper">
         {src && src !== "error" ? (
-          <div style={{ width: zoom + "%", position: "relative" }}>
-            <img
-              onLoad={focus}
-              alt={"Document " + (p.ordinal + 1) + " page " + p.page}
-              src={src}
-            />
-            {row && (
-              <div
-                className="mark"
-                ref={mark}
-                style={{
-                  left: row.box[0] * 100 + "%",
-                  top: row.box[1] * 100 + "%",
-                  width: (row.box[2] - row.box[0]) * 100 + "%",
-                  height: (row.box[3] - row.box[1]) * 100 + "%",
+          <div
+            style={{
+              width: zoom + "%",
+              aspectRatio: String(turn % 2 ? 1 / ratio : ratio),
+              position: "relative",
+            }}
+          >
+            <div
+              style={{
+                width: (turn % 2 ? ratio * 100 : 100) + "%",
+                position: "absolute",
+                top: "50%",
+                left: "50%",
+                transform: "translate(-50%,-50%) rotate(" + turn * 90 + "deg)",
+              }}
+            >
+              <img
+                onLoad={(e) => {
+                  shape(
+                    e.currentTarget.naturalWidth /
+                      e.currentTarget.naturalHeight,
+                  );
+                  focus();
                 }}
+                alt={"Document " + (p.ordinal + 1) + " page " + p.page}
+                src={src}
               />
-            )}
+              {row && (
+                <div
+                  className="mark"
+                  ref={mark}
+                  style={{
+                    left: row.box[0] * 100 + "%",
+                    top: row.box[1] * 100 + "%",
+                    width: (row.box[2] - row.box[0]) * 100 + "%",
+                    height: (row.box[3] - row.box[1]) * 100 + "%",
+                  }}
+                />
+              )}
+            </div>
           </div>
         ) : src ? (
           <button
