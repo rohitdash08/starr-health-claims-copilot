@@ -1,5 +1,6 @@
 """Durable, leased stage after receipt. No settlement capability."""
 
+import logging
 import os
 import time
 from copy import deepcopy
@@ -63,6 +64,7 @@ def assess(
     prior: dict[str, Any] | None = None,
     payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    started = time.monotonic()
     if prior and payload:
         raw = prior["documents"]
         if payload["request"]["scope"] == "full":
@@ -114,6 +116,7 @@ def assess(
             docs["issues"] = sorted(set(docs["issues"]) - resolved)
     else:
         raw = docs = call(client, "DOCUMENT", f"/internal/extract/{job}", {})
+    extracted = time.monotonic()
     try:
         policy = call(
             client,
@@ -123,16 +126,28 @@ def assess(
         )
         if policy.get("PolicyNumber") != request["policy_number"]:
             raise ValueError("Unexpected policy")
-    except (httpx.HTTPError, ValueError):
+    except (httpx.HTTPError, ValueError) as exc:
+        logging.getLogger(__name__).warning(
+            "policy_lookup_failed category=%s http=%d fallback=%s",
+            type(exc).__name__,
+            exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else 0,
+            last,
+        )
         if not last:
             raise
         policy = {}
+    looked_up = time.monotonic()
     output = call(
         client,
         "ADJUDICATION",
         "/internal/assess",
         {"documents": docs, "policy": policy, "network": request["network"]},
     )
+    output["stage_ms"] = {
+        "documents": round((extracted - started) * 1000),
+        "lookup": round((looked_up - extracted) * 1000),
+        "adjudication": round((time.monotonic() - looked_up) * 1000),
+    }
     result = Result.model_validate(output["result"])
     if not policy and result.decision != "query":
         raise ValueError("No policy for decision")
