@@ -116,6 +116,7 @@ def assess(
             docs["issues"] = sorted(set(docs["issues"]) - resolved)
     else:
         raw = docs = call(client, "DOCUMENT", f"/internal/extract/{job}", {})
+    lookup_issue = "unavailable"
     extracted = time.monotonic()
     try:
         policy = call(
@@ -135,6 +136,12 @@ def assess(
         )
         if not last:
             raise
+        if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 404:
+            try:
+                if exc.response.json() == {"detail": "POLICY_NOT_FOUND"}:
+                    lookup_issue = "not_found"
+            except ValueError:
+                pass
         policy = {}
     looked_up = time.monotonic()
     output = call(
@@ -143,6 +150,8 @@ def assess(
         "/internal/assess",
         {"documents": docs, "policy": policy, "network": request["network"]},
     )
+    if not policy:
+        output["lookup_issue"] = lookup_issue
     output["stage_ms"] = {
         "documents": round((extracted - started) * 1000),
         "lookup": round((looked_up - extracted) * 1000),
