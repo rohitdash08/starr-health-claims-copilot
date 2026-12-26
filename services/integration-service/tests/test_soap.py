@@ -26,6 +26,7 @@ def fault(code: str) -> httpx.Response:
 
 @pytest.fixture(autouse=True)
 def configure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("STARR_SOAP_BASE_URL", raising=False)
     monkeypatch.setenv("STARR_SOAP_USERNAME", "example")
     monkeypatch.setenv("STARR_SOAP_PASSWORD", "password-test")
     monkeypatch.setenv("STARR_OFFICER_KEY", "officer")
@@ -54,7 +55,7 @@ def test_session_renew_and_busy() -> None:
     ]
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/"
+        assert request.url.path == "/core"
         actions.append(request.headers["SOAPAction"])
         return replies.pop(0)
 
@@ -259,7 +260,7 @@ def test_login_timeout_and_expiry_during_write() -> None:
     )
 
     def handle(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/"
+        assert request.url.path == "/core"
         actions.append(request.headers["SOAPAction"])
         if len(actions) == 1:
             raise httpx.ConnectTimeout("offline")
@@ -310,3 +311,91 @@ def test_unresolved_status(update: dict[str, str]) -> None:
         )
         with pytest.raises(CoreError, match="RECONCILIATION_REQUIRED"):
             core.reconcile(fields, "R")
+
+
+@pytest.mark.parametrize("timeout", [True, False])
+def test_lookup_diagnostic(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, timeout: bool
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/core"
+        if timeout:
+            raise httpx.ReadTimeout("private-trace")
+        if request.headers["SOAPAction"] == "Login":
+            return reply(
+                "<LoginResponse><SessionToken>private-token</SessionToken></LoginResponse>"
+            )
+        assert (
+            xml.fromstring(request.content).findtext(".//" + NS + "PolicyNumber")
+            == "private-number"
+        )
+        return httpx.Response(403, text="private-fault")
+
+    monkeypatch.setattr(
+        "integration_service.routes.Core", lambda: Core(httpx.MockTransport(handler))
+    )
+
+    async def check() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app()), base_url="http://private"
+        ) as client:
+            result = await client.post(
+                "/internal/lookup",
+                json={"policy_number": "private-number"},
+                headers={"X-Intake-Key": "worker"},
+            )
+            assert result.status_code == 503
+            assert result.json()["detail"] == ("UNAVAILABLE" if timeout else "BAD_XML")
+
+    asyncio.run(check())
+    expected = (
+        "operation=Login code=UNAVAILABLE http=0 transport=READ_TIMEOUT"
+        if timeout
+        else "operation=GetPolicy code=BAD_XML http=403 transport=NONE"
+    )
+    assert expected in caplog.text
+    assert "private-" not in caplog.text and "password-test" not in caplog.text
+
+
+@pytest.mark.parametrize("suffix", ["", "/", "/core", "/core/"])
+@pytest.mark.parametrize(
+    "operation", ["Login", "GetPolicy", "SubmitClaimDecision", "GetClaimStatus"]
+)
+def test_sandbox_wire_contract(
+    monkeypatch: pytest.MonkeyPatch, suffix: str, operation: str
+) -> None:
+    host = "https://d1zpa9eaxy19y4.cloudfront.net"
+    monkeypatch.setenv("STARR_SOAP_BASE_URL", host + suffix)
+    fields = (
+        {"Username": "fixture"} if operation == "Login" else {"SessionToken": "fixture"}
+    )
+
+    def inspect(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert str(request.url) == host + "/core"
+        assert request.headers["SOAPAction"] == operation
+        assert request.headers["Content-Type"] == "text/xml; charset=utf-8"
+        root = xml.fromstring(request.content)
+        assert root.tag == "{http://schemas.xmlsoap.org/soap/envelope/}Envelope"
+        assert root[0].tag == ENV + "Body"
+        node = root[0][0]
+        assert node.tag == "{http://starrhealth.example/core/v1}" + operation
+        assert {child.tag: child.text for child in node} == {
+            NS + k: v for k, v in fields.items()
+        }
+        return reply(
+            f'<c:{operation}Response xmlns:c="http://starrhealth.example/core/v1">'
+            f"<c:Result>fixture</c:Result></c:{operation}Response>"
+        )
+
+    assert Core(httpx.MockTransport(inspect)).post(operation, fields) == {
+        "Result": "fixture"
+    }
+
+
+def test_unapproved_endpoint_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STARR_SOAP_BASE_URL", "https://other.invalid/core")
+    handler = MagicMock()
+    with pytest.raises(CoreError, match="INVALID_SOAP_ENDPOINT"):
+        Core(httpx.MockTransport(handler)).reserve()
+    handler.assert_not_called()

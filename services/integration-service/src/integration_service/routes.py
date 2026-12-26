@@ -1,6 +1,7 @@
 """Internal adapter endpoints. Only a trusted manual approval service may submit."""
 
 import hashlib
+import logging
 import os
 import secrets
 from decimal import Decimal
@@ -142,7 +143,15 @@ def install(app: FastAPI) -> None:
         try:
             return core.lookup(request.policy_number)
         except CoreError as exc:
+            # CoreError contains only fixed internal codes, never upstream fault text.
             code = str(exc)
+            logging.getLogger(__name__).warning(
+                "policy_lookup_failed operation=%s code=%s http=%d transport=%s",
+                exc.operation,
+                code,
+                exc.status,
+                exc.transport,
+            )
             raise HTTPException(
                 404 if code == "POLICY_NOT_FOUND" else 503, code
             ) from None
