@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import secrets
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
@@ -21,6 +22,7 @@ from .assess import call, service
 from .assistant import mount_assistant
 from .coverage import eligible_in_full
 from .intake import Identifier
+from .operations import authorize, mount_operations, senior
 from .revisions import Refresh, enqueue
 from .samples import install_samples
 
@@ -33,6 +35,7 @@ class Upload(BaseModel):
 
 
 class Action(BaseModel):
+    ownership: int = Field(ge=0)
     revision: int = Field(default=0, ge=0)
     decision: Literal["approve", "partial", "reject", "query"]
     payable_amount: float = Field(ge=0, allow_inf_nan=False)
@@ -204,6 +207,7 @@ def mount(app: FastAPI) -> None:
 
     auth = [Depends(officer)]
     mount_assistant(app, officer)
+    mount_operations(app, officer, users, profiles)
 
     @app.get("/", dependencies=auth, include_in_schema=False)
     def desk() -> HTMLResponse:
@@ -298,13 +302,22 @@ def mount(app: FastAPI) -> None:
         decision: Literal["all", "query", "approve", "reject", "partial"] = "all",
         flagged: bool = False,
         checks: bool = False,
+        owner: Literal["all", "mine", "free"] = "all",
     ) -> dict[str, Any]:
         if actor == viewer:
             source = "sample"
+            owner = "all"
         with psycopg.connect(row_factory=dict_row) as db:
             row = db.execute(
                 """WITH selected AS (
               SELECT job,claim_id,status,source,created_at,reviewed_at,
+                assigned_to,ownership,review_state,ready_at,processing_started,
+                (SELECT p.stage FROM app.processing_event p
+                 WHERE p.job=eval_intake.job
+                 ORDER BY revision DESC,attempt DESC,at DESC LIMIT 1) AS live_stage,
+                received_at,
+              (SELECT state FROM app.reassessment r WHERE r.job=eval_intake.job
+                ORDER BY revision DESC LIMIT 1) AS refresh_state,
               coalesce((SELECT max(revision) FROM app.reassessment r
                   WHERE r.job=eval_intake.job),0) AS revision,
               assessment->'result'->>'decision' AS decision,
@@ -321,6 +334,9 @@ def mount(app: FastAPI) -> None:
               CASE WHEN reviewed_at IS NOT NULL THEN 3 WHEN status='ready' THEN 1
                    WHEN status='failed' THEN 4 ELSE 2 END AS bucket
               FROM app.eval_intake WHERE (%s='all' OR source=%s)
+              AND (%s='all' OR (%s='mine' AND assigned_to=%s) OR
+              (%s='free' AND assigned_to IS NULL AND reviewed_at IS NULL AND
+                status='ready' AND source!='eval'))
               AND strpos(lower(claim_id),lower(%s))>0
               AND (%s='all' OR assessment->'result'->>'decision'=%s)
               AND (NOT %s OR jsonb_array_length(assessment->'result'->'fraud_flags')>0)
@@ -336,6 +352,24 @@ def mount(app: FastAPI) -> None:
             SELECT ARRAY[count(*),count(*) FILTER(WHERE bucket=1),
              count(*) FILTER(WHERE bucket=2),count(*) FILTER(WHERE bucket=3),
              count(*) FILTER(WHERE bucket=4)] AS counts,
+             count(*) FILTER(WHERE bucket=1 AND assigned_to IS NULL AND
+                source!='eval') AS unassigned,
+             count(*) FILTER(WHERE bucket=1 AND assigned_to IS NOT NULL) AS assigned,
+             (SELECT jsonb_object_agg(label,n) FROM (
+               SELECT CASE WHEN refresh_state='queued' THEN 'Reassessment queued'
+                 WHEN status='queued' THEN 'Received'
+                 WHEN received_at IS NULL AND status='processing'
+                   THEN 'Document ingestion'
+                 ELSE coalesce(live_stage,'Awaiting worker') END AS label,count(*) n
+               FROM selected WHERE status IN ('queued','processing')
+                  OR refresh_state IN ('queued','processing') GROUP BY 1
+             ) activity) AS activity,
+             count(*) FILTER(WHERE review_state='awaiting evidence') AS waiting,
+             count(*) FILTER(WHERE review_state='pending senior review') AS escalated,
+             round(avg(extract(epoch FROM ready_at-processing_started))
+                FILTER(WHERE processing_started IS NOT NULL)) AS processing_seconds,
+             count(*) FILTER(WHERE refresh_state IN ('queued','processing')) AS
+                refreshing,
              count(*) FILTER(WHERE jsonb_array_length(flags)>0) AS flagged,
              count(*) FILTER(WHERE decision='query') AS queries,
              count(*) FILTER(WHERE bucket=1 AND jsonb_array_length(reasons)>0)
@@ -365,6 +399,10 @@ def mount(app: FastAPI) -> None:
                 (
                     source,
                     source,
+                    owner,
+                    owner,
+                    actor,
+                    owner,
                     q.strip(),
                     decision,
                     decision,
@@ -380,17 +418,35 @@ def mount(app: FastAPI) -> None:
             ).fetchone()
             assert row is not None
             if actor != viewer:
+                row["senior"] = senior(actor)
                 row["profile"] = profiles.get(actor, [actor, "Claims Officer"])
             row["operator"] = actor != viewer and actor in os.getenv(
                 "CLAIMIQ_REASSESS_OPERATORS", ""
             ).split(",")
             for entry in row["rows"]:
                 if actor == viewer:
+                    for key in (
+                        "assigned_to",
+                        "ownership",
+                        "review_state",
+                        "refresh_state",
+                    ):
+                        entry.pop(key, None)
                     entry.pop("policy_number", None)
                     entry.pop("officer_decision", None)
                 entry["eligible_in_full"] = eligible_in_full(
                     entry.pop("_coverage", None)
                 )
+            if actor == viewer:
+                for key in (
+                    "unassigned",
+                    "assigned",
+                    "refreshing",
+                    "waiting",
+                    "escalated",
+                    "processing_seconds",
+                ):
+                    row.pop(key, None)
             return row
 
     @app.get("/desk/{job}/core", dependencies=auth)
@@ -439,6 +495,14 @@ def mount(app: FastAPI) -> None:
             db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             row = db.execute(
                 """SELECT job,claim_id,status,source,assessment,reviewed_at,
+                assigned_to,assigned_at,ownership,review_state,created_at,
+                processing_started,ready_at,received_at,
+                coalesce((SELECT max(revision) FROM app.reassessment r
+                 WHERE r.job=eval_intake.job AND state='ready'),0) successful_revision,
+                (SELECT jsonb_agg(jsonb_build_object('stage',p.stage,'at',p.at,
+                    'revision',p.revision,'attempt',p.attempt)
+                    ORDER BY p.revision,p.attempt,p.at)
+                 FROM app.processing_event p WHERE p.job=eval_intake.job) AS events,
                 request->>'policy_number' AS policy_number, attempts,
                 CASE WHEN status='processing' AND attempts=0 THEN 'queued'
                      ELSE status END AS processing_stage
@@ -447,6 +511,8 @@ def mount(app: FastAPI) -> None:
             ).fetchone()
             if not row:
                 raise HTTPException(404)
+            if row.get("assessment"):
+                row["assessment"].pop("terms_snapshot", None)
             row["eligible_in_full"] = (
                 eligible_in_full(row.get("assessment"))
                 and row["assessment"]["result"]["decision"] == "approve"
@@ -460,34 +526,106 @@ def mount(app: FastAPI) -> None:
                 row["source"] == "manual" and os.getenv("STARR_ENABLE_SUBMIT") == "true"
             )
             if actor == viewer:
+                for key in ("assigned_to", "assigned_at", "ownership", "review_state"):
+                    row.pop(key, None)
                 row.pop("policy_number", None)
                 if row.get("assessment"):
                     row["assessment"].pop("confirmed", None)
                     row["assessment"].pop("provenance", None)
                 row["audit"] = []
                 return row
+            row["inactive_hours"] = int(os.getenv("CLAIMIQ_INACTIVE_HOURS") or "24")
+            row["mine"] = row.get("assigned_to") == actor
+            row["senior"] = senior(actor)
+            row["roster"] = {u: profiles.get(u, [u])[0] for u in users if u != viewer}
             row["operator"] = actor in os.getenv(
                 "CLAIMIQ_REASSESS_OPERATORS", ""
             ).split(",")
             row["history"] = db.execute(
-                """SELECT revision,previous,actor,requested,finished,state,
+                """SELECT revision,previous,actor,requested,started,
+                attempts,finished,state,payload->'receipt' AS receipt,
                 payload->'request'->>'scope' AS scope,
                 payload->'request'->>'reason' AS reason,
                 payload->'request'->>'trigger' AS trigger,prior->'result' AS before,
                 prior->'workflow'->>'version' AS rules,
                 prior->'documents'->>'revision' AS extraction,
                 prior->'citations' AS citations,payload->'request'->'edit' AS edit,
-                prior->'reasons' AS prior_reasons,
+                prior->'reasons' AS prior_reasons,prior->'ledger' AS prior_ledger,
+                payload->'retired' AS retired,
+                (SELECT jsonb_agg(p->'page') FROM
+                jsonb_array_elements(prior#>'{documents,pages}') p
+                WHERE p->'ordinal'=payload#>'{receipt,replaces}') AS retired_pages,
                 payload->'before' AS prior_value
                 FROM app.reassessment WHERE job=%s ORDER BY revision DESC""",
                 (job,),
             ).fetchall()
             row["audit"] = db.execute(
-                """SELECT actor,event,at,detail FROM app.claim_audit
+                """SELECT id,actor,event,at,detail FROM app.claim_audit
                 WHERE job=%s ORDER BY id""",
                 (job,),
             ).fetchall()
+            if row.get("assigned_to") and not row.get("reviewed_at"):
+                activity = db.execute(
+                    """SELECT now()-greatest(assigned_at,
+                    (SELECT max(at) FROM app.claim_audit WHERE job=%s AND actor=%s))
+                    >=make_interval(hours=>%s) AS inactive
+                    FROM app.eval_intake WHERE job=%s""",
+                    (job, row["assigned_to"], row["inactive_hours"], job),
+                ).fetchone()
+                row["inactive"] = row["assigned_to"] not in users or bool(
+                    activity and activity["inactive"]
+                )
             return row
+
+    @app.get("/desk/{job}/original", dependencies=auth)
+    def original(
+        job: UUID, index: int, revision: int, file: bool = False, digest: str = ""
+    ) -> Response:
+        with psycopg.connect() as db:
+            row = db.execute(
+                """SELECT assessment->'citations',
+                coalesce((SELECT max(revision) FROM app.reassessment r
+                WHERE r.job=e.job AND state='ready'),0)
+                FROM app.eval_intake e WHERE job=%s""",
+                (job,),
+            ).fetchone()
+            if not row:
+                raise HTTPException(404)
+            if revision != row[1]:
+                row = db.execute(
+                    """SELECT prior->'citations' FROM app.reassessment
+                    WHERE job=%s AND previous=%s ORDER BY revision LIMIT 1""",
+                    (job, revision),
+                ).fetchone()
+            if not row or not row[0] or not 0 <= index < len(row[0]):
+                raise HTTPException(404)
+            ref = row[0][index]
+        if not ref.get("version"):
+            raise HTTPException(404)
+        try:
+            result = httpx.post(
+                service("DOCUMENT") + "/internal/original",
+                params={"file": file},
+                json={
+                    k: ref.get(k, "") for k in ("plan", "version", "clause", "quote")
+                },
+                headers={"X-Intake-Key": os.environ["INTAKE_KEY"]},
+                timeout=30,
+                trust_env=False,
+            )
+            result.raise_for_status()
+        except httpx.HTTPError:
+            raise HTTPException(404, "Verified policy unavailable") from None
+        if file and hashlib.sha256(result.content).hexdigest() != digest:
+            raise HTTPException(409)
+        return Response(
+            result.content,
+            media_type="application/pdf" if file else "application/json",
+            headers={
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @app.get("/desk/{job}/{ordinal}/{page}", dependencies=auth)
     def page_image(job: UUID, ordinal: int, page: int) -> Response:
@@ -556,13 +694,24 @@ def mount(app: FastAPI) -> None:
     ) -> dict[str, bool]:
         with psycopg.connect() as db:
             row = db.execute(
-                """SELECT assessment FROM app.eval_intake
-                WHERE job=%s AND status='ready' AND reviewed_at IS NULL
+                """SELECT assessment,assigned_to,ownership,review_state,
+                extract(epoch FROM clock_timestamp()-assigned_at)::int FROM
+                app.eval_intake
+                WHERE job=%s AND source!='eval' AND status='ready' AND reviewed_at
+                IS NULL
                 FOR UPDATE""",
                 (job,),
             ).fetchone()
             if not row:
                 raise HTTPException(409, "Already reviewed or not ready")
+            authorize(row[1], row[2], actor, action.ownership)
+            if (
+                row[3] in ("pending senior review", "awaiting evidence")
+                or 100 % Decimal(str(action.payable_amount)).as_integer_ratio()[1] != 0
+            ):
+                raise HTTPException(
+                    422, "Resolve outstanding requests and use paise precision"
+                )
             current_revision = db.execute(
                 """SELECT revision,state FROM app.reassessment
                    WHERE job=%s ORDER BY revision DESC LIMIT 1""",
@@ -571,8 +720,8 @@ def mount(app: FastAPI) -> None:
             if (current_revision or (0, "ready")) != (action.revision, "ready"):
                 raise HTTPException(409, "Refresh the recommendation before review")
             prior = row[0]["result"]
-            amount = action.payable_amount
-            billed = prior["fields"]["total_billed"] or 0
+            amount = Decimal(str(action.payable_amount))
+            billed = Decimal(str(prior["fields"]["total_billed"] or 0))
             spelling = spelling_only(row[0])
             if (
                 spelling
@@ -581,7 +730,7 @@ def mount(app: FastAPI) -> None:
             ):
                 raise HTTPException(422, "Confirm identity before paying")
             ceiling = (
-                prior["payable_amount"]
+                Decimal(str(prior["payable_amount"]))
                 if spelling or eligible_in_full(row[0])
                 else billed
             )
@@ -594,12 +743,24 @@ def mount(app: FastAPI) -> None:
             ):
                 raise HTTPException(422, "Check reason and amount against billed total")
             db.execute(
-                "UPDATE app.eval_intake SET reviewed_at=now() WHERE job=%s", (job,)
+                "UPDATE app.eval_intake SET reviewed_at=now(),review_state='reviewed'"
+                " WHERE job=%s",
+                (job,),
             )
             db.execute(
                 """INSERT INTO app.claim_audit(job,actor,event,detail)
                 VALUES (%s,%s,'review',%s)""",
-                (job, actor, Jsonb({"before": prior, "after": action.model_dump()})),
+                (
+                    job,
+                    actor,
+                    Jsonb(
+                        {
+                            "review_seconds": row[4],
+                            "before": prior,
+                            "after": action.model_dump(),
+                        }
+                    ),
+                ),
             )
         return {"reviewed": True}
 

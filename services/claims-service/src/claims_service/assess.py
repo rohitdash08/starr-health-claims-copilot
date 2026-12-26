@@ -3,6 +3,7 @@
 import logging
 import os
 import time
+from collections.abc import Callable
 from copy import deepcopy
 from typing import Any, Literal
 from uuid import UUID
@@ -55,23 +56,73 @@ def call(
     return obj
 
 
+def recorder(job: UUID, revision: int, attempt: int) -> Callable[[str], None]:
+    def mark(stage: str) -> None:
+        with psycopg.connect() as db:
+            db.execute(
+                """INSERT INTO app.processing_event(job,revision,attempt,stage)
+                         VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+                (job, revision, attempt, stage),
+            )
+
+    return mark
+
+
 def assess(
     client: httpx.Client,
     job: UUID,
     request: dict[str, Any],
     last: bool,
     *,
+    mark: Callable[[str], None] = lambda _: None,
     prior: dict[str, Any] | None = None,
     payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     started = time.monotonic()
+    mark(
+        "verified evidence"
+        if payload and payload["request"]["scope"] == "adjudication"
+        else "OCR and extraction"
+    )
     if prior and payload:
         raw = prior["documents"]
-        if payload["request"]["scope"] == "full":
+        if payload["request"]["scope"] in ("full", "evidence"):
+            manifest = {"batches": payload.get("batches", [])}
+            if payload.get("retired"):
+                manifest["retired"] = payload["retired"]
             token = payload["request"]["token"]
-            raw = call(client, "DOCUMENT", f"/internal/extract/{job}?fresh={token}", {})
+            suffix = f"?fresh={token}" if payload["request"]["scope"] == "full" else ""
+            raw = call(client, "DOCUMENT", f"/internal/extract/{job}{suffix}", manifest)
+            expected = {p["ordinal"] for p in prior["documents"]["pages"]}
+            expected.update((payload.get("receipt") or {}).get("ordinals", []))
+            expected.difference_update(payload.get("retired", []))
+            if expected != {p["ordinal"] for p in raw["pages"]}:
+                raise ValueError("Evidence manifest mismatch")
+            if not suffix:
+                previous = {
+                    (p["ordinal"], p["page"]): p for p in prior["documents"]["pages"]
+                }
+                if any(
+                    previous.get((p["ordinal"], p["page"]), p) != p
+                    for p in raw["pages"]
+                ):
+                    raise ValueError(
+                        "Previous extraction changed. Re-extract all documents."
+                    )
         docs = deepcopy(raw)
         docs["officer_refresh"] = True
+        receipt = payload.get("receipt")
+        replacing = bool(receipt and receipt.get("replaces") is not None)
+        if replacing and receipt:
+            incoming = [p for p in raw["pages"] if p["ordinal"] in receipt["ordinals"]]
+            if not any(p["kind"] == "bill" for p in incoming):
+                raise ValueError("Replacement invoice not recognized")
+        if receipt and receipt["category"] in ("revised bill", "replacement withdrawn"):
+            docs.setdefault("issues", []).append("verify_replacement")
+        if "verify_replacement" in prior["documents"].get(
+            "issues", []
+        ) or "verify_replacement" in prior.get("reasons", []):
+            docs.setdefault("issues", []).append("verify_replacement")
         docs["prior_flags"] = prior["result"]["fraud_flags"]
         docs["confirmed_fields"] = [edit["field"] for edit in payload["edits"].values()]
         docs["issues"] = sorted(
@@ -116,6 +167,7 @@ def assess(
             docs["issues"] = sorted(set(docs["issues"]) - resolved)
     else:
         raw = docs = call(client, "DOCUMENT", f"/internal/extract/{job}", {})
+    mark("Policy lookup")
     lookup_issue = "unavailable"
     extracted = time.monotonic()
     try:
@@ -144,11 +196,32 @@ def assess(
                 pass
         policy = {}
     looked_up = time.monotonic()
+    replay: dict[str, Any] = {}
+    if prior:
+        refs = prior.get("citations", [])
+        saved = prior.get("terms_snapshot")
+        if (
+            not refs
+            and not saved
+            and not prior.get("lookup_issue")
+            and ("policy_unavailable" not in prior.get("reasons", []))
+        ):
+            raise ValueError("Historical policy unavailable")
+        if refs or saved:
+            if any(
+                not all(
+                    ref.get(k) for k in ("plan", "version", "quote", "clause", "source")
+                )
+                for ref in refs
+            ):
+                raise ValueError("Historical policy unavailable")
+            replay = {"historical_refs": refs, "terms_snapshot": saved}
+    mark("Financial assessment and fraud verification")
     output = call(
         client,
         "ADJUDICATION",
         "/internal/assess",
-        {"documents": docs, "policy": policy, "network": request["network"]},
+        {"documents": docs, "policy": policy, "network": request["network"], **replay},
     )
     if not policy:
         output["lookup_issue"] = lookup_issue
@@ -157,12 +230,26 @@ def assess(
         "lookup": round((looked_up - extracted) * 1000),
         "adjudication": round((time.monotonic() - looked_up) * 1000),
     }
+    mark("Validate recommendation")
     result = Result.model_validate(output["result"])
     if not policy and result.decision != "query":
         raise ValueError("No policy for decision")
     output["result"] = result.model_dump()
     output["documents"] = raw
     if payload:
+        if prior:
+            versions = {
+                (r["plan"], r["version"])
+                for r in prior.get("citations", [])
+                if r.get("version") and r.get("plan")
+            }
+            current = {
+                (r["plan"], r["version"])
+                for r in output.get("citations", [])
+                if r.get("version") and r.get("plan")
+            }
+            if versions and current and versions != current:
+                raise ValueError("Policy version changed")
         if "policy_unavailable" in output.get("reasons", []):
             raise ValueError("Policy unavailable")
         output["confirmed"] = list(payload["edits"].values())
@@ -181,7 +268,9 @@ def assess(
 def step(client: httpx.Client) -> bool:
     # Fence stale workers with the attempt number, without locking during HTTP.
     with psycopg.connect() as db:
-        row = db.execute("""UPDATE app.eval_intake SET attempts=attempts+1,
+        row = db.execute("""UPDATE app.eval_intake
+            SET attempts=attempts+1,
+            processing_started=coalesce(processing_started,clock_timestamp()),
             lease_until=now()+interval '15 minutes'
             WHERE job=(SELECT job FROM app.eval_intake WHERE status='processing'
             AND received_at IS NOT NULL AND coalesce(lease_until,now())<=now()
@@ -193,7 +282,9 @@ def step(client: httpx.Client) -> bool:
     details: dict[str, Any] = {"attempt": attempt}
     output = None
     try:
-        output = assess(client, job, request, attempt >= 3)
+        output = assess(
+            client, job, request, attempt >= 3, mark=recorder(job, 0, attempt)
+        )
         state = "ready"
         details["decision"] = output["result"]["decision"]
     except (httpx.HTTPError, KeyError, ValueError, TypeError) as exc:
@@ -220,6 +311,7 @@ def refresh_step(client: httpx.Client) -> bool:
     with psycopg.connect() as db:
         row = db.execute("""UPDATE app.reassessment r
           SET attempts=attempts+1,state='processing',
+                started=coalesce(started,clock_timestamp()),
           lease_until=now()+interval '15 minutes'
           WHERE (job,revision)=(SELECT job,revision FROM app.reassessment
           WHERE state IN ('queued','processing') AND coalesce(lease_until,now())<=now()
@@ -232,11 +324,40 @@ def refresh_step(client: httpx.Client) -> bool:
     detail: dict[str, Any] = {"revision": revision, "attempt": attempt}
     output = None
     try:
-        output = assess(client, job, request, False, prior=prior, payload=payload)
+        output = assess(
+            client,
+            job,
+            request,
+            False,
+            prior=prior,
+            payload=payload,
+            mark=recorder(job, revision, attempt),
+        )
         state = "ready"
     except (httpx.HTTPError, KeyError, ValueError, TypeError, IndexError) as exc:
         state = "failed" if attempt >= 3 else "processing"
         detail["error"] = type(exc).__name__
+        if str(exc) in {
+            "Source changed",
+            "Evidence changed",
+            "Policy unavailable",
+            "Policy version changed",
+            "Historical policy unavailable",
+            "Replacement invoice not recognized",
+            "Evidence manifest mismatch",
+            "Previous extraction changed. Re-extract all documents.",
+        }:
+            detail["failure"] = str(exc)
+        elif (
+            isinstance(exc, httpx.HTTPStatusError)
+            and exc.response.status_code == 409
+            and exc.response.request.url.path == "/internal/assess"
+        ):
+            detail["failure"] = "Historical policy unavailable"
+        elif isinstance(exc, httpx.HTTPError):
+            detail["failure"] = "Service request failed. Verify availability and retry."
+        else:
+            detail["failure"] = "Evidence validation failed. Inspect sources and retry."
     with psycopg.connect() as db:
         changed = db.execute(
             """UPDATE app.reassessment SET state=%s,
@@ -247,7 +368,7 @@ def refresh_step(client: httpx.Client) -> bool:
         if changed.rowcount:
             if output:
                 db.execute(
-                    """UPDATE app.eval_intake SET assessment=%s,ready_at=now()
+                    """UPDATE app.eval_intake SET assessment=%s
                    WHERE job=%s AND source IN ('manual','sample')""",
                     (Jsonb(output), job),
                 )

@@ -11,7 +11,7 @@
 <section><small>Provisional payable</small><div class="money" id="pay"></div><p id="flags"></p><div id="facts"></div></section>
 <section><h3>Line decisions</h3><div id="ledger"></div></section>
 <section><h3>Policy evidence</h3><div id="quotes"></div></section>
-<section><h3>Officer decision</h3><form id="review"><select aria-label="Decision" name="decision"><option>approve</option><option>partial</option><option>query</option><option>reject</option></select>
+<section><h3>Officer decision</h3><button id="take" hidden>Start review</button><form id="review"><input type="hidden" name="ownership"><input type="hidden" name="revision"><select aria-label="Decision" name="decision"><option>approve</option><option>partial</option><option>query</option><option>reject</option></select>
 <input aria-label="Payable amount" name="payable_amount" type="number" min="0" step="0.01" required><textarea name="reason" placeholder="Record your reason" required maxlength="500"></textarea><button class="primary">Record decision or override</button></form>
 <button id="submit" hidden>Submit reviewed decision to sandbox</button><pre id="audit"></pre></section></div>
 <section id="viewer"><h3>Source document</h3><select id="pages" aria-label="Source page"></select><p id="line"></p><div id="paper"><img id="scan" alt="Selected source page"><div id="mark" hidden></div></div><details><summary>Extracted candidates</summary><div id="candidates"></div></details></section></div></div></article></main>
@@ -66,7 +66,11 @@ async function openClaim(job){
  b.onclick=()=>show(pages.find(p=>p.ordinal===item.ordinal&&p.page===item.page),item.line);
  el('p',item.reason,$('ledger'))}
  for(const ref of a.citations){el('strong',ref.plan+' § '+ref.clause+' · p. '+ref.page,$('quotes'));el('p',ref.quote,$('quotes'));if(ref.explanation)el('p',ref.explanation,$('quotes'))}
- $('audit').textContent=JSON.stringify(d.audit,null,2);$('review').style.display=d.reviewed_at?'none':'grid';
+ $('audit').textContent=JSON.stringify(d.audit,null,2);$('review').style.display=d.reviewed_at||!d.mine||d.review_state!=='under review'?'none':'grid';
+ const revision=d.history?.[0]?.revision??0;
+ $('take').hidden=!!d.assigned_to||!!d.reviewed_at||d.source==='eval';
+ $('take').onclick=async()=>{await api('/desk/'+job+'/assignment',{action:'start',ownership:d.ownership,revision});await openClaim(job)};
+ $('review').elements.ownership.value=d.ownership;$('review').elements.revision.value=revision;
  $('review').elements.decision.value=r.decision;$('review').elements.payable_amount.value=r.payable_amount;$('review').elements.reason.value='';
  $('submit').hidden=!(d.can_submit&&d.source==='manual'&&d.reviewed_at&&!d.audit.some(x=>x.event==='core'||x.detail.after?.decision==='query'));
 }

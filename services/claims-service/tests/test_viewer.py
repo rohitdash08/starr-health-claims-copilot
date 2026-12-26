@@ -36,6 +36,9 @@ def test_viewer(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
         assert c.post(path + "/submit").status_code == 403
         assert c.get(path + "/core").status_code == 403
         assert c.post("/desk/reassess", json={}).status_code == 403
+        assert c.get("/desk/operations").status_code == 403
+        assert c.get(path + "/original?revision=0&index=0").status_code == 403
+        assert c.post(path + "/assignment", json={}).status_code == 403
         assert not connect.called
         if not enabled:
             assert c.get("/desk/queue").status_code == 403
@@ -65,7 +68,7 @@ def test_profile_has_no_operator_privileges(monkeypatch: pytest.MonkeyPatch) -> 
         row = client.get("/desk/queue?decision=query&flagged=true").json()
         assert row["profile"] == ["Officer A", "Supervisor"]
         assert row["operator"] is False
-        assert db.execute.call_args.args[1][3:6] == ("query", "query", True)
+        assert db.execute.call_args.args[1][7:10] == ("query", "query", True)
         assert client.get("/desk/queue?decision=invalid").status_code == 422
 
 

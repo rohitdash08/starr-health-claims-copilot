@@ -61,3 +61,29 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_active_refresh ON app.reassessment(job)
  WHERE state IN ('queued','processing');
 REVOKE UPDATE, DELETE ON app.reassessment FROM claims_app;
 GRANT SELECT,INSERT,UPDATE(state,attempts,lease_until,finished) ON app.reassessment TO claims_app;
+
+-- V006 operations
+ALTER TABLE app.eval_intake
+ ADD COLUMN IF NOT EXISTS assigned_to text,
+ ADD COLUMN IF NOT EXISTS assigned_at timestamptz,
+ ADD COLUMN IF NOT EXISTS ownership bigint NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS review_state text,
+ ADD COLUMN IF NOT EXISTS processing_started timestamptz;
+ALTER TABLE app.reassessment ADD COLUMN IF NOT EXISTS started timestamptz;
+GRANT UPDATE(started) ON app.reassessment TO claims_app;
+CREATE INDEX IF NOT EXISTS intake_owner ON app.eval_intake(assigned_to,reviewed_at);
+CREATE INDEX IF NOT EXISTS audit_job ON app.claim_audit(job,id);
+
+-- V007. Per-attempt events are insert-only. Revision zero denotes initial intake.
+CREATE TABLE IF NOT EXISTS app.processing_event (
+ job uuid NOT NULL REFERENCES app.eval_intake(job),
+ revision integer NOT NULL CHECK (revision>=0),
+ attempt integer NOT NULL CHECK (attempt>0),
+ stage text NOT NULL,
+ at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ PRIMARY KEY(job,revision,attempt,stage)
+);
+GRANT SELECT,INSERT ON app.processing_event TO claims_app;
+REVOKE UPDATE,DELETE ON app.processing_event FROM claims_app;
+CREATE INDEX IF NOT EXISTS processing_latest ON app.processing_event
+ (job,revision DESC,attempt DESC,at DESC);
