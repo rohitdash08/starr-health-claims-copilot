@@ -1,6 +1,6 @@
 # ClaimIQ officer portal
 
-The portal is a React and TypeScript SPA built by Vite. The portal proxy forwards same-origin desk requests to Claims. The public evaluation contract is independent of this UI.
+The [portal](../frontend/src/) is a React and TypeScript SPA built by Vite. The portal proxy forwards same-origin desk requests to Claims. The public evaluation contract is independent of this UI.
 
 ## Navigation and ownership
 
@@ -22,3 +22,19 @@ Lazy imports defer optional work. Page images load on demand, with visible thumb
 ## Local checks
 
 From frontend run `npm test`, `npm run build` and `node tests/browser.mjs`. The last command requires Chrome and Node with WebSocket support. Set CHROME_PATH for a custom executable. The smoke test starts a loopback fixture server with a fresh temporary Chrome profile. It exercises UI behavior only. Live intake requires separate verification with isolated data and settlement disabled.
+
+## Review state and evidence
+
+[Review](../frontend/src/features/claim-review/Review.tsx) composes the patient header, persisted lifecycle, financial summary and evidence panels.
+The lifecycle uses events for the selected revision and attempt. An absent historical event does not establish completion.
+The activity timeline renders selected fields in IST and labels current roles explicitly. The underlying audit entries remain unchanged.
+
+Operations owns transient file selections and confirmation dialogs. Assignment, review and reassessment carry version checks.
+Refresh after a conflict and inspect the current owner before repeating an action. Original policy access uses an authorized citation reference.
+The preview releases its PDF object URL when unmounted.
+
+The [assistant](../frontend/src/features/assistant/Assistant.tsx) stays mounted across tab switches within a review.
+Its conversation is scoped to the officer, job and assessment context. Evidence links select the original page and line when available.
+The client prevents duplicate sends and applies a 110-second deadline. The service may return deterministic evidence or ask the user to retry.
+
+The dashboard uses server aggregates. See [metric definitions](../ARCHITECTURE.md#five-officer-pilot-and-measurement) and [verification prerequisites](STATUS.md).

@@ -1,5 +1,5 @@
 # 001 Independent services in one repository
 
-Accepted for Phase 0A.
-
-The six domains need independent releases while sharing review and verification conventions. Each services directory entry is a standalone FastAPI package with its own settings, tests, Dockerfile, Python 3.12 environment and uv lock. Only the download cache is shared. Changes to common conventions require checking all six packages. No cross-service Python imports.
+Accepted. Each domain has its own FastAPI package, development environment, lockfile, tests and Dockerfile.
+A single repository supports coordinated contract review. Services communicate through HTTP or messages and never import another service's Python package.
+Shared convention changes require verification across all six packages. See [runtime boundaries](../../ARCHITECTURE.md#runtime-boundaries).
