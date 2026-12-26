@@ -58,7 +58,8 @@ with httpx.Client(base_url="http://claims:8002", timeout=20, trust_env=False) as
     assert "policy_unavailable" in claim["assessment"]["reasons"]
     assert result["fields"]["total_billed"] == 500
     assert c.get(path + "/0/1").content.startswith(b"\x89PNG")
-    action = dict(decision="query", payable_amount=0, reason="Missing policy")
+    assert c.post(path+"/assignment",json={"action":"start","ownership":0,"revision":0}).status_code==200
+    action = dict(ownership=1,decision="query", payable_amount=0, reason="Missing policy")
     assert c.post(path + "/review", json=action).status_code == 200
     assert c.post(path + "/review", json=action).status_code == 409
     assert c.post(path + "/submit").status_code == 403

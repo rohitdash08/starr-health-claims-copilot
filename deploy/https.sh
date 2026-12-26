@@ -66,7 +66,7 @@ server {
    client_max_body_size 512k;
    proxy_pass http://127.0.0.1:8080;
  }
- location ~ ^/(index\.html|assets/[a-zA-Z0-9_.-]+)?$ {
+ location ~ ^/(index\.html|claimiq\.svg|assets/[a-zA-Z0-9_.-]+)?$ {
    limit_except GET { deny all; }
    proxy_pass http://127.0.0.1:8080;
  }

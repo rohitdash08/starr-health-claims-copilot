@@ -90,6 +90,7 @@ def main():
     modes, decisions, flags, missing = Counter(), Counter(), Counter(), Counter()
     pages = lines = citations = 0
     search = None
+    diagnostic = None
     probe = None
     probe_seconds = None
     for row in rows:
@@ -172,6 +173,7 @@ def main():
             response = read(job + "/assist", {"question": "Why this payable amount?"})
             require(response["evidence"] and response["summary"], "Missing evidence")
             probe = response["mode"]
+            diagnostic = response.get("diagnostic")
             probe_seconds = round(time.monotonic()-started,2)
         if args.require_search and search is None and a["citations"]:
             answer = read(
@@ -213,6 +215,7 @@ def main():
                 flags=flags,
                 policy_explanations=modes,
                 assistant=probe,
+                assistant_diagnostic=diagnostic,
                 assistant_seconds=probe_seconds,
                 semantic_exclusion_probe=search,
                 queue_read_seconds=times,
