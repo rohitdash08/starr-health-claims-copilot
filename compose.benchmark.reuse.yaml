@@ -34,6 +34,7 @@ services:
 networks:
   inference:
     internal: true
+    labels: {io.claimiq.benchmark: "1"}
 volumes:
   ollama_models:
     external: true

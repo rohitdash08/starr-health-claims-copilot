@@ -97,3 +97,6 @@ Thumbs.db
 /.uv-cache/
 
 /.discovery/
+
+# Private benchmark reports and verification logs
+/.local-results/
