@@ -643,9 +643,11 @@ def explain_assessment(output: Record, terms: Terms, base: str, key: str) -> Non
         if not isinstance(record, dict):
             return
         interpreted = Terms.model_validate(record)
-    except (httpx.HTTPError, ValueError, TypeError):
+    except (httpx.HTTPError, ValueError, TypeError) as exc:
+        trace["error"] = type(exc).__name__.lower()
         return
     if not interpreted.explanation.strip() or not interpreted.model:
+        trace["error"] = str(record.get("explanation_error") or "empty_explanation")
         return
     if (
         record.get("explanation_clause") != code
