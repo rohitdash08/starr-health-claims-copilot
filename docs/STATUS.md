@@ -1,6 +1,6 @@
 # ClaimIQ project status
 
-Current development is based on 6407530 on feature/claim-reassessment. This record distinguishes prior pilot observations from the current working tree. Current developer instructions define scope.
+Sprint 5 work is on feature/officer-workbench. This record distinguishes prior pilot observations from the current working tree. Current developer instructions define scope.
 
 ## Platform
 
@@ -12,7 +12,7 @@ The officer experience includes private imports, document previews, line reconci
 
 - Historical pilot using review-v1 reported 60/60 imports, 286/286 matching attachment hashes and 60/60 recommendations with citations and Qwen explanations. Historical 20-case results were extraction micro-F1 0.95, decision accuracy 65%, payable MAE INR 0.107 and 20/20 within INR 1.
 - Current workflow uses review-v1.2. Historical assessments are stale. Eligible-expense approval can differ from a billed-total gold label. Keep disagreements visible and preserve paise.
-- Sprint 2 added isolated benchmark reuse of local models. No fresh score yet. No complete authorized lookup replay was found in .discovery, hosted SOAP residency is unconfirmed and .env.pilot has been restored. Keep settlement disabled.
+- Sprint 2 added isolated benchmark reuse of local models. See Sprint 5 for the latest owner-reported processing result. No complete authorized lookup replay was found in .discovery, hosted SOAP residency is unconfirmed and .env.pilot has been restored. Keep settlement disabled.
 - Evaluation intake accepts URL strings and Boolean network. Ready polling returns status plus nested result. The archived contract's health-only note and tentative top-level result assumption are outdated relative to code. Five offline benchmark tests passed. The described external live validator is absent. The organizer brief confirms flag-controlled asynchronous POST /api/eval/claims and status_url polling. Sequential hidden submissions, planted fraud and deployed reachability still need external verification. Official approve means full payment and partial means less than billed. The retained eligible-expense interpretation can approve below billed when only contractual exclusions remain.
 
 ## Delivery status
@@ -45,6 +45,12 @@ The officer experience includes private imports, document previews, line reconci
 - Six service suites passed 260 tests with two optional skips. Ruff, formatting, strict mypy, seven separate pgvector checks, 13 evaluation and benchmark tests, 25 frontend tests and the production build passed.
 - Pilot evaluation and submission disabled. Configure CLAIMIQ_REASSESS_OPERATORS before privileged refresh. Confirm India-only edge handling, processing and log storage for hosted SOAP before running 20 gold cases, then all 60. No fresh dataset scores or pilot changes.
 
+## Sprint 5 officer workbench
+
+- The owner reported 60 synthetic claims processed, 60 verified policy explanations and zero processing failures. No benchmark was run during this UI sprint.
+- Implemented public landing and sign-in flows, configurable officer presentation, filtered queue metrics, linked review tasks, itemised deduction and citation views, and on-demand policy member comparison. Public sample access remains read-only. Display titles confer no permissions.
+- Focused frontend and claims-service tests passed with mocked service boundaries. TypeScript checked without emitting files. Full build, browser acceptance at desktop and mobile widths, live filtered PostgreSQL queries and the member lookup remain for manual verification.
+
 ## Next milestones
 
 1. Complete owner review and staged end-to-end regression checks. Validate the claims migration and operator permissions in staging. Exercise fresh OCR, lookup and adjudication together with authorized synthetic inputs.
@@ -54,3 +60,11 @@ The officer experience includes private imports, document previews, line reconci
 ## Release gates
 
 Organizer deadline is 27 December 2026 at 11:59 PM IST. Verify public repository creation after 21 December, meaningful history and absence of secrets. Check incognito access and maintain deployment through 31 January 2027. Release review must cover setup, configuration, test logins, feature and AI usage logs, diagrams, data model, trade-offs, evaluation routes and tool names. Demonstrate deterministic calculations, officer evidence and change isolation. M7 requirements have been received and remain deferred.
+
+## Sprint 5.1 verification
+
+- Fixed the cookie guard rejecting POST /desk. Added receipt checks, audited retry for eligible manual failures and separate unavailable or unknown policy messaging. No migration or evaluation endpoint changes.
+- Implemented stepped intake, dedicated queue and overview, server-side attention metrics, feature bundles and responsive evidence review. See [frontend architecture](FRONTEND.md).
+- Passed 35 frontend tests, TypeScript, Vite production build and 21 focused Claims tests. The cookie regression uses mocked database and document boundaries. Strict mypy passed for the two changed Claims modules.
+- Headless Chrome with isolated synthetic responses checked landing, sample restrictions, queue and review widths of 1920, 1440, 1366, 1024 and 390 pixels. Nine complete fixture rows at 1366 × 768. Tested double submit, refresh, failure and retry. The entry script measured 241.31 kB before compression versus the previous local 293.70 kB single script. Deferred chunks are additional.
+- Live PostgreSQL projections, full officer intake through OCR and policy lookup, real correction and reassessment journeys, and external evaluation regression remain unverified for this increment. No live settlement or benchmark run.
