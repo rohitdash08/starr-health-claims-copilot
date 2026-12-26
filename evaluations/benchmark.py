@@ -1,13 +1,15 @@
 """Sequential synthetic test via the real portal. No officer actions or SOAP writes."""
 
 import argparse
+import csv
+import io
 import json
 import math
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import quote
 
 import httpx
-
 from check_ready import evaluate
 
 FIELDS = (
@@ -92,6 +94,16 @@ def summary(rows):
         "gold_expected": n,
         "gold_valid": len(valid),
         "expected_to_actual": comparisons,
+        "exact_payable_matches": sum(r["error_inr"] == 0 for r in valid),
+        "exact_payable_agreement": sum(r["error_inr"] == 0 for r in valid) / n
+        if n
+        else None,
+        "field_f1": {
+            k: 2 * sum(k not in r["miss"] for r in valid) / (n + len(valid))
+            if n
+            else None
+            for k in FIELDS
+        },
         "field_matches": {k: sum(k not in r["miss"] for r in valid) for k in FIELDS},
         "micro_f1": 2
         * sum(len(FIELDS) - len(r["miss"]) for r in valid)
@@ -113,11 +125,50 @@ def summary(rows):
     }
 
 
+def save_reports(directory, rows):
+    # Only ordinal positions and validated evaluation metrics leave the process.
+    columns = (
+        "ordinal",
+        "labeled",
+        "seconds",
+        "decision",
+        "expected_decision",
+        "match",
+        "error_inr",
+        "miss",
+        "flags",
+        "expected_flags",
+        "failure",
+        "gold_conflict",
+    )
+    stream = io.StringIO(newline="")
+    writer = csv.DictWriter(stream, fieldnames=columns)
+    writer.writeheader()
+    for number, row in enumerate(rows, 1):
+        record = {key: row[key] for key in columns if key in row}
+        for key in ("miss", "flags", "expected_flags"):
+            if key in record:
+                record[key] = "|".join(record[key])
+        writer.writerow(dict(record, ordinal=number))
+    for name, text in (
+        ("claim-level-results.csv", stream.getvalue()),
+        ("summary.json", json.dumps(summary(rows), indent=2, allow_nan=False)),
+    ):
+        path = directory / name
+        data = text.encode("utf-8")
+        tmp = path.with_suffix(".tmp")
+        tmp.write_bytes(data)
+        tmp.replace(path)
+        if path.read_bytes() != data:
+            raise OSError("Report verification failed")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("pack", type=Path)
     parser.add_argument("--count", type=int, choices=[20, 60], required=True)
     parser.add_argument("--network", choices=["true", "false"], required=True)
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
 
     def load(name):
@@ -131,7 +182,7 @@ def main():
     inconsistent = sorted(
         cid for cid, record in gold.items() if conflicting_label(record)
     )
-    print("Gold decisions inconsistent with public definitions:", inconsistent)
+    print("Gold definition conflicts:", len(inconsistent))
     # An empty list means reviewed and clean. Absence means unlabelled.
     labels = {
         cid: r["fraud_flags"]
@@ -188,8 +239,11 @@ def main():
                     ref = gold[cid]
                     row.update(
                         match=result["decision"] == ref["decision"],
-                        error_inr=round(
-                            abs(result["payable_amount"] - ref["payable_amount"]), 2
+                        error_inr=float(
+                            abs(
+                                Decimal(str(result["payable_amount"]))
+                                - Decimal(str(ref["payable_amount"]))
+                            )
                         ),
                         miss=[
                             k for k in FIELDS if not same(result["fields"][k], ref[k])
@@ -213,7 +267,9 @@ def main():
             if cid in labels:
                 row["expected_flags"] = labels[cid]
             rows.append(row)
-            print(json.dumps(row), flush=True)
+            if args.output:
+                save_reports(args.output, rows)
+            print("Processed", len(rows), flush=True)
             if len(rows) >= 3 and all("failure" in r for r in rows[-3:]):
                 # Early stopping saves work but must not inflate reported accuracy.
                 for skipped in index[len(rows) :]:
@@ -230,6 +286,8 @@ def main():
                         absent["expected_flags"] = labels[key]
                     rows.append(absent)
                 break
+    if args.output:
+        save_reports(args.output, rows)
     report = summary(rows)
     print(json.dumps(report, indent=2))
     if report["failed"] or len(rows) != args.count:
