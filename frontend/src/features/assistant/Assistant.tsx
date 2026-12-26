@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { MessageSquareText, ArrowRight, ScanLine } from "lucide-react";
-import type { Api } from "./api";
-import type { Page } from "./domain";
+import type { Api } from "../../services/api";
+import type { Page } from "../claims/domain";
 import "./assistant.css";
 
 type Fact = {
@@ -20,11 +20,13 @@ type Answer = {
 type Turn = { question: string; answer: Answer };
 
 export function Assistant({
+  claim,
   api,
   job,
   pages,
   view,
 }: {
+  claim: string;
   api: Api;
   job: string;
   pages: Page[];
@@ -51,11 +53,11 @@ export function Assistant({
     }
   }
   return (
-    <details className="claim-help panel">
+    <details open className="claim-help panel">
       <summary>
         <MessageSquareText />
         <b>Ask ClaimIQ</b>
-        <span>Evidence from this claim only</span>
+        <span>{claim} · This claim only</span>
       </summary>
       <div className="help-body">
         <form
@@ -111,6 +113,11 @@ export function Assistant({
             className="help-turn"
           >
             <summary>{question}</summary>
+            <small>
+              {answer.mode === "local"
+                ? "Local AI explanation"
+                : "Evidence summary"}
+            </small>
             <p>{answer.summary}</p>
             {answer.evidence.map((fact, n) => {
               const page = pages.find(

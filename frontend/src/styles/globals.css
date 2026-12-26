@@ -131,13 +131,6 @@ nav {
   flex-direction: column;
   justify-content: space-between;
   padding: 9%;
-  background:
-    repeating-radial-gradient(
-      ellipse at 105% 104%,
-      transparent 0 18px,
-      #6cf9d416 19px 20px
-    ),
-    linear-gradient(155deg, #102439 35%, #095454);
 }
 .login h1 {
   font-size: 38px;
@@ -208,14 +201,12 @@ footer {
   margin-top: 0;
   min-width: 0;
 }
-.cards,
 .split {
   display: grid;
   gap: 16px;
   grid-template-columns: repeat(4, 1fr);
   margin-top: 26px;
 }
-.cards section,
 .panel,
 dialog {
   background: white;
@@ -224,39 +215,14 @@ dialog {
   box-shadow: 0 3px 6px #10335205;
   min-width: 0;
 }
-.cards section {
-  padding: 20px;
-  color: #516479;
-  font-size: 13px;
-  font-weight: 550;
-}
-.cards svg {
-  color: #00776f;
-  background: #e5f7f4;
-  padding: 8px;
-  width: 34px;
-  height: 34px;
-  vertical-align: middle;
-  margin-right: 8px;
-  border-radius: 10px;
-}
-.cards section:nth-child(2) svg,
 .s1,
 .notice {
   color: #955501;
   background: #fff3d8;
 }
-.cards section:nth-child(3) svg,
 .s2 {
   color: #3159ad;
   background: #eaf1ff;
-}
-.cards strong,
-.summary strong {
-  font-size: 29px;
-  display: block;
-  color: #142f46;
-  margin-top: 8px;
 }
 .panel {
   overflow: hidden;
@@ -362,20 +328,6 @@ dialog {
 dialog::backdrop {
   background: #08172988;
 }
-.summary {
-  display: flex;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 15px;
-  padding: 20px;
-  margin-top: 20px;
-  color: #586d81;
-  font-size: 13px;
-}
-.summary strong {
-  font-size: 21px;
-  text-transform: capitalize;
-}
 .split {
   grid-template-columns: 45fr 55fr;
   align-items: start;
@@ -433,9 +385,6 @@ pre {
   overflow-wrap: anywhere;
 }
 @media (max-width: 1100px) {
-  .cards {
-    grid-template-columns: 1fr 1fr;
-  }
   .shell {
     grid-template-columns: 100%;
   }
@@ -474,17 +423,6 @@ pre {
   }
   .content {
     padding: 20px 12px;
-  }
-  .cards {
-    gap: 8px;
-  }
-  .cards section {
-    padding: 10px;
-    font-size: 12px;
-  }
-  .cards svg {
-    display: block;
-    margin-bottom: 6px;
   }
   .pad {
     padding: 12px;
@@ -605,9 +543,7 @@ pre {
   border-color: #b16a0e;
   background: #fff8e9;
 }
-.pulse,
 .sync,
-.legend,
 .verify article {
   display: flex;
   align-items: center;
@@ -615,86 +551,8 @@ pre {
   gap: 12px;
   flex-wrap: wrap;
 }
-.pulse {
-  padding: 18px 22px;
-  margin-top: 16px;
-  gap: 24px;
-}
-.pulse > div {
-  flex: 1 1 420px;
-  min-width: 0;
-}
-.pulse header {
-  padding: 0;
-  font-size: 13px;
-}
-.pulse header span {
-  color: #496379;
-}
-.distribution {
-  display: flex;
-  height: 7px;
-  overflow: hidden;
-  border-radius: 6px;
-  background: #edf2f5;
-  margin: 13px 0 10px;
-}
-.legend {
-  justify-content: start;
-}
-.legend button {
-  padding: 2px 0;
-  background: transparent;
-  color: #405469;
-  font-size: 12px;
-  gap: 6px;
-}
-.legend button:before {
-  content: "";
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-}
-.legend button[aria-pressed="true"] {
-  text-decoration: underline;
-  text-underline-offset: 4px;
-}
-.distribution span:nth-child(1),
-.legend button:nth-child(1):before {
-  background: #008379;
-}
-.distribution span:nth-child(2),
-.legend button:nth-child(2):before {
-  background: #e5a039;
-}
-.distribution span:nth-child(3),
-.legend button:nth-child(3):before {
-  background: #517bd8;
-}
-.distribution span:nth-child(4),
-.legend button:nth-child(4):before {
-  background: #c7554e;
-}
 .sync p {
   font-size: 12px;
-}
-.journey {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  padding: 0;
-  list-style: none;
-  gap: 6px;
-  color: #52657b;
-  font-weight: 600;
-  font-size: 12px;
-}
-.journey li {
-  border-top: 3px solid #d9e2eb;
-  padding-top: 8px;
-}
-.journey li[data-done="true"] {
-  border-color: #089685;
-  color: #096b63;
 }
 .evidence .sourcebar {
   padding: 0 0 12px;
@@ -738,16 +596,6 @@ pre {
   outline-offset: 2px;
 }
 @media (max-width: 760px) {
-  .journey {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .pulse {
-    gap: 12px;
-    padding: 15px;
-  }
-  .pulse > button {
-    width: 100%;
-  }
   .sync {
     gap: 0;
     margin: 12px 0;
@@ -780,20 +628,6 @@ pre {
   color: #00655d;
   border-color: #9ccfc8;
 }
-.insights {
-  display: flex;
-  gap: 8px 20px;
-  flex-wrap: wrap;
-  margin-top: 14px;
-  font-size: 13px;
-  color: #445d72;
-}
-.insights b {
-  color: #91520c;
-}
-.insights span:last-child {
-  margin-left: auto;
-}
 .entry-actions {
   display: flex;
   flex-wrap: wrap;
@@ -807,14 +641,63 @@ pre {
   overflow-wrap: anywhere;
 }
 
-.issue { flex: 1 1 18rem; min-width: 0; padding: .65rem; background: #fff; border: 1px solid #ddd6be; border-radius: .5rem; overflow-wrap: anywhere; }
-.issue summary { cursor: pointer; font-weight: 650; text-transform: capitalize; }
-.issue button { white-space: normal; height: auto; margin: .25rem; }
+.issue {
+  flex: 1 1 18rem;
+  min-width: 0;
+  padding: 0.65rem;
+  background: #fff;
+  border: 1px solid #ddd6be;
+  border-radius: 0.5rem;
+  overflow-wrap: anywhere;
+}
+.issue summary {
+  cursor: pointer;
+  font-weight: 650;
+  text-transform: capitalize;
+}
+.issue button {
+  white-space: normal;
+  height: auto;
+  margin: 0.25rem;
+}
 
-.refresh-panel { background:white; padding:1rem; margin-block:1rem; border:1px solid #cbd7e6; border-radius:.75rem; overflow-wrap:anywhere; }
-.refresh-panel summary {cursor:pointer; margin-top:.8rem; font-weight:600}
-.refresh-panel dialog {width:min(32rem,94vw); max-height:90dvh; overflow:auto}
-.refresh-panel label {display:block; margin:.85rem 0}
-.refresh-panel :is(textarea,select,input:not([type=checkbox])) {display:block; width:100%; margin-top:.4rem; padding:.6rem}
-.refresh-panel button {margin:.3rem;white-space:normal;height:auto}
-table input[type=checkbox],.refresh-panel input[type=checkbox] {width:1rem;height:1rem;vertical-align:middle;margin-right:.65rem}
+.refresh-panel {
+  background: white;
+  padding: 1rem;
+  margin-block: 1rem;
+  border: 1px solid #cbd7e6;
+  border-radius: 0.75rem;
+  overflow-wrap: anywhere;
+}
+.refresh-panel summary {
+  cursor: pointer;
+  margin-top: 0.8rem;
+  font-weight: 600;
+}
+.refresh-panel dialog {
+  width: min(32rem, 94vw);
+  max-height: 90dvh;
+  overflow: auto;
+}
+.refresh-panel label {
+  display: block;
+  margin: 0.85rem 0;
+}
+.refresh-panel :is(textarea, select, input:not([type="checkbox"])) {
+  display: block;
+  width: 100%;
+  margin-top: 0.4rem;
+  padding: 0.6rem;
+}
+.refresh-panel button {
+  margin: 0.3rem;
+  white-space: normal;
+  height: auto;
+}
+table input[type="checkbox"],
+.refresh-panel input[type="checkbox"] {
+  width: 1rem;
+  height: 1rem;
+  vertical-align: middle;
+  margin-right: 0.65rem;
+}

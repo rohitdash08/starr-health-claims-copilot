@@ -1,6 +1,19 @@
-import { useEffect, useRef, useState } from "react";
-import type { Api } from "./api";
-import { paise, rupees, type Detail, type Page } from "./domain";
+import {
+  useImperativeHandle,
+  type Ref,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import type { Api } from "../../services/api";
+import {
+  readable,
+  mayReassess,
+  paise,
+  rupees,
+  type Detail,
+  type Page,
+} from "../claims/domain";
 
 export type Correction = {
   ordinal: number;
@@ -31,7 +44,11 @@ export type Revision = {
 export const active = (state?: string) =>
   state === "queued" || state === "processing";
 
+export type CorrectionForm = {
+  open: (page: Page, field: string, line: number) => void;
+};
 export function Refresh({
+  ref,
   api,
   labels,
   jobs,
@@ -39,6 +56,7 @@ export function Refresh({
   detail,
   view,
 }: {
+  ref?: Ref<CorrectionForm>;
   api: Api;
   jobs: Record<string, number>;
   done: () => void;
@@ -55,10 +73,7 @@ export function Refresh({
     latest = history[0],
     a = detail?.assessment;
   const count = Object.keys(jobs).length;
-  const allowed =
-    !detail ||
-    (detail.source === "manual" && !detail.reviewed_at) ||
-    detail.operator;
+  const allowed = !detail || mayReassess(detail, false);
   const entries = (a?.documents.pages ?? []).flatMap((p) =>
     p.fields
       .filter(
@@ -111,17 +126,30 @@ export function Refresh({
       clearTimeout(timer);
     };
   }, [api, token]);
+  function open(index = -1) {
+    if (!allowed || !count || busy || token || active(latest?.state)) return;
+    dialog.current?.querySelector("form")?.reset();
+    report("");
+    choose(index);
+    dialog.current?.showModal();
+  }
+  useImperativeHandle(ref, () => ({
+    open: (page, field, line) => {
+      const index = entries.findIndex(
+        ({ p, f }) => p === page && f.field === field && f.line === line,
+      );
+      if (index !== -1) open(index);
+    },
+  }));
+  if (!detail && !count && !token && !message) return null;
+  if (detail && !allowed && !history.length && !a?.confirmed?.length)
+    return null;
   return (
     <section className="refresh-panel">
-      {allowed && (
+      {allowed && count > 0 && (
         <button
-          disabled={!count || busy || !!token || active(latest?.state)}
-          onClick={() => {
-            dialog.current?.querySelector("form")?.reset();
-            report("");
-            choose(-1);
-            dialog.current?.showModal();
-          }}
+          disabled={busy || !!token || active(latest?.state)}
+          onClick={() => open()}
         >
           {detail ? "Reassess or correct" : "Reassess selected (" + count + ")"}
         </button>
@@ -160,7 +188,7 @@ export function Refresh({
                 <p>{h.reason}</p>
                 <p>
                   Prior checks ·{" "}
-                  {h.prior_reasons?.join(", ") || "None recorded"}
+                  {h.prior_reasons?.map(readable).join(", ") || "None recorded"}
                 </p>
                 <p>
                   {[
@@ -183,7 +211,8 @@ export function Refresh({
                     ))}
                 {h.edit && (
                   <p>
-                    {h.edit.field} · {String(h.prior_value)} → {h.edit.value}
+                    {readable(h.edit.field)} · {String(h.prior_value)} →{" "}
+                    {h.edit.value}
                   </p>
                 )}
                 <p>
@@ -199,8 +228,9 @@ export function Refresh({
                 </p>
                 {h.state === "ready" && (
                   <p>
-                    Flags · {h.before.fraud_flags.join(", ") || "None"} →{" "}
-                    {next.fraud_flags.join(", ") || "None"}
+                    Flags ·{" "}
+                    {h.before.fraud_flags.map(readable).join(", ") || "None"} →{" "}
+                    {next.fraud_flags.map(readable).join(", ") || "None"}
                   </p>
                 )}
               </article>
@@ -248,7 +278,11 @@ export function Refresh({
           }}
         >
           {labels && <p>Selected claims · {labels.join(", ")}</p>}
-          <h2>Reassess {detail?.claim_id ?? count + " selected claims"}</h2>
+          <h2>
+            {selected
+              ? "Correct " + readable(selected.f.field)
+              : "Reassess " + (detail?.claim_id ?? count + " selected claims")}
+          </h2>
           <p>
             Previous results and officer decisions remain available. No core
             submission will be sent.
@@ -265,7 +299,12 @@ export function Refresh({
               Evidence
               <select
                 value={index}
-                onChange={(e) => choose(Number(e.target.value))}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  choose(next);
+                  const entry = entries[next];
+                  if (entry) view?.(entry.p, entry.f.line);
+                }}
               >
                 <option value={-1}>No correction</option>
                 {entries.map(({ p, f }, i) => (
@@ -292,7 +331,7 @@ export function Refresh({
               <label>
                 Officer-confirmed value
                 <input
-                  key={index}
+                  key={JSON.stringify([index, selected.f.value])}
                   name="value"
                   required
                   maxLength={300}
@@ -327,7 +366,7 @@ export function Refresh({
               reassessment of this finalized claim.
             </label>
           )}
-          <p role="alert">{message}</p>
+          {message && <p role="alert">{message}</p>}
           <button
             type="button"
             className="ghost"
