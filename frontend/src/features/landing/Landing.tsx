@@ -55,12 +55,11 @@ export default function Landing({
         <section>
           <small>HEALTH INSURANCE • CLAIMS REVIEW</small>
           <h1>
-            Review health claims <em>with confidence.</em>
+            Health claims review, <em>from evidence to decision.</em>
           </h1>
           <p>
-            From hospital documents to an evidence-backed recommendation,
-            ClaimIQ helps claims officers verify every amount, investigate
-            discrepancies and make informed decisions.
+            Check the original bill, trace deductions to policy clauses and
+            record a reasoned decision.
           </p>
           <div className="actions">
             {explore}
@@ -75,7 +74,9 @@ export default function Landing({
           )}
         </section>
         <section className="workflow panel">
-          <small>THE CLAIM REVIEW WORKFLOW</small>
+          <small>
+            CLAIM REVIEW · STEP {active + 1} OF {workflow.length}
+          </small>
           <div className="example">
             <small>ILLUSTRATIVE BILL &middot; SYNTHETIC</small>
             <div>

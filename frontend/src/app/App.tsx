@@ -1,3 +1,4 @@
+import { ActionDialog } from "../components/ActionDialog";
 import { lazy, useState, useEffect } from "react";
 import { Loading, brand, Boundary } from "../components/ui";
 import { jobFromHash } from "../features/claims/domain";
@@ -21,17 +22,22 @@ export function App() {
   const [samples, enable] = useState(false);
   const [retry, attempt] = useState(0);
   const [unavailable, failed] = useState(false);
+  const [logoutError, showError] = useState(false);
   function leave() {
     loading(true);
     setAccess(undefined);
     location.replace(accessRoute("signin"));
   }
-  async function signOut() {
+  async function signOut(retrying = false) {
     if (access?.user !== "sample-viewer") {
       try {
         await access?.api("/logout", {});
       } catch {
-        window.alert("Sign out failed. Retry before leaving this device.");
+        if (retrying)
+          throw Error(
+            "Sign out failed. Check your connection and retry before leaving this device.",
+          );
+        showError(true);
         return;
       }
     }
@@ -120,7 +126,22 @@ export function App() {
   if (access)
     return (
       <Boundary title="Opening workspace">
-        <Workspace key={access.user} {...access} logout={signOut} />
+        <Workspace
+          key={access.user}
+          {...access}
+          logout={() => void signOut()}
+        />
+        {logoutError && (
+          <ActionDialog
+            title="Sign out failed"
+            action="Retry sign out"
+            submit={() => signOut(true)}
+            close={() => showError(false)}
+          >
+            Your session may still be active. Check your connection and retry
+            before leaving this device.
+          </ActionDialog>
+        )}
       </Boundary>
     );
   const explore = samples && (

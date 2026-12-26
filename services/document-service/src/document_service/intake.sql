@@ -35,3 +35,8 @@ CREATE TABLE IF NOT EXISTS app.eval_bill_key (
 -- Sample evidence must never generate duplicate flags on evaluator claims.
 ALTER TABLE app.eval_document
     ADD COLUMN IF NOT EXISTS sample boolean NOT NULL DEFAULT false;
+
+-- V006 operations
+ALTER TABLE app.eval_document ADD COLUMN IF NOT EXISTS batch uuid;
+CREATE UNIQUE INDEX IF NOT EXISTS supporting_hash ON app.eval_document(job,sha256)
+ WHERE batch IS NOT NULL;

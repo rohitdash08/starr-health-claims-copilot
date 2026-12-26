@@ -122,7 +122,7 @@ export default function QueueTable({
             {rows.map((r) => (
               <tr key={r.job} onClick={() => open(r.job)}>
                 <td>
-                  {maySelect(r, viewer, operator) && (
+                  {operator && maySelect(r, viewer, operator) && (
                     <input
                       type="checkbox"
                       aria-label={"Select " + r.claim_id}
@@ -136,6 +136,33 @@ export default function QueueTable({
                     aria-label={"Open claim " + r.claim_id}
                   >
                     {r.claim_id}
+                    {!viewer && (
+                      <small style={{ display: "block" }}>
+                        {r.assigned_to ||
+                          (r.source === "eval"
+                            ? "Evaluation"
+                            : "Unassigned")}{" "}
+                        ·{" "}
+                        {["queued", "processing"].includes(
+                          r.refresh_state || "",
+                        )
+                          ? r.refresh_state === "queued"
+                            ? "Reassessment queued"
+                            : "Reassessing · " + (r.live_stage || "Starting")
+                          : r.refresh_state === "failed"
+                            ? "Refresh failed"
+                            : r.status === "processing"
+                              ? r.received_at
+                                ? r.live_stage || "Awaiting extraction"
+                                : "Document ingestion"
+                              : r.review_state ||
+                                (r.reviewed_at
+                                  ? "Reviewed"
+                                  : r.status === "ready"
+                                    ? "Awaiting review"
+                                    : r.status)}
+                      </small>
+                    )}
                   </button>
                 </td>
                 {visible.map((k) => (

@@ -586,9 +586,6 @@ th {
   overflow: visible;
   max-height: none;
 }
-.review-column .claim-help {
-  margin: 0 0 12px;
-}
 .review-column .tabs {
   top: 0;
   overflow: visible;

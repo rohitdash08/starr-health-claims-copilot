@@ -90,6 +90,47 @@ def decode_files(payload: Upload) -> list[tuple[str, str, int, bytes]]:
     return docs
 
 
+@router.post("/support/{job}/{batch}")
+def support(job: UUID, batch: UUID, payload: Upload) -> Record:
+    try:
+        docs = decode_files(payload)
+    except (ValueError, OSError, Image.DecompressionBombError, PdfReadError) as exc:
+        raise HTTPException(422, "Invalid document") from exc
+    hashes = [doc[0] for doc in docs]
+    with psycopg.connect() as db:
+        db.execute("SELECT pg_advisory_xact_lock(%s)", (job.int >> 65,))
+        rows = db.execute(
+            """SELECT ordinal,sha256,pages,batch,sample FROM app.eval_document
+            WHERE job=%s ORDER BY ordinal""",
+            (job,),
+        ).fetchall()
+        if not rows or any(r[4] for r in rows) or payload.sample:
+            raise HTTPException(409)
+        old = [r for r in rows if r[3] == batch]
+        if old:
+            if hashes != [r[1] for r in old]:
+                raise HTTPException(409)
+            return {"ordinals": [r[0] for r in old]}
+        if len(set(hashes)) != len(docs) or set(hashes).intersection(
+            r[1] for r in rows
+        ):
+            raise HTTPException(409, "Duplicate document")
+        if (
+            len(rows) + len(docs) > 64
+            or sum(r[2] for r in rows) + sum(x[2] for x in docs) > MAX_PAGES
+        ):
+            raise HTTPException(413)
+        start = rows[-1][0] + 1
+        for i, doc in enumerate(docs, start):
+            db.execute(
+                """INSERT INTO app.eval_document(job,ordinal,sha256,kind,
+                pages,content,batch)
+                VALUES(%s,%s,%s,%s,%s,%s,%s)""",
+                (job, i, *doc, batch),
+            )
+        return {"ordinals": list(range(start, start + len(docs)))}
+
+
 @router.post("/upload/{job}")
 def upload(job: UUID, payload: Upload) -> dict[str, int]:
     try:
@@ -171,16 +212,27 @@ def _read(
     return result
 
 
-def collect(db: psycopg.Connection, job: UUID, fresh: UUID | None = None) -> Record:
+def collect(
+    db: psycopg.Connection,
+    job: UUID,
+    fresh: UUID | None = None,
+    batches: list[UUID] | None = None,
+    retired: list[int] | None = None,
+) -> Record:
     # Session lock dies with this dedicated connection. No open transaction during OCR.
     lock = db.execute("SELECT pg_try_advisory_lock(%s)", (job.int >> 65,)).fetchone()
     if not lock or not lock[0]:
         raise HTTPException(409, "Extraction in progress")
     docs = db.execute(
         "SELECT ordinal,pages,sample FROM app.eval_document "
-        "WHERE job=%s ORDER BY ordinal",
-        (job,),
+        "WHERE job=%s AND (batch IS NULL OR batch=ANY(%s::uuid[])) ORDER BY ordinal",
+        (job, batches or []),
     ).fetchall()
+    if retired:
+        excluded = set(retired)
+        if not excluded.issubset({n for n, _, _ in docs}):
+            raise HTTPException(409, "Unknown superseded document")
+        docs = [row for row in docs if row[0] not in excluded]
     if not docs:
         raise HTTPException(404)
     if sum(count for _, count, _ in docs) > MAX_PAGES:
@@ -201,14 +253,26 @@ def collect(db: psycopg.Connection, job: UUID, fresh: UUID | None = None) -> Rec
     return {"pages": pages, "issues": sorted(issues), "revision": revision}
 
 
+class Manifest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    batches: list[UUID] = Field(default_factory=list, max_length=64)
+    retired: list[int] = Field(default_factory=list, max_length=64)
+
+
 @router.post("/extract/{job}")
-def extract(job: UUID, response: Response, fresh: UUID | None = None) -> Record:
+def extract(
+    job: UUID,
+    response: Response,
+    fresh: UUID | None = None,
+    manifest: Manifest | None = None,
+) -> Record:
     response.headers.update(NO_STORE)
     if not _slots.acquire(blocking=False):
         raise HTTPException(503, "OCR at capacity", headers={"Retry-After": "3"})
     try:
         with psycopg.connect(autocommit=True) as db:
-            return collect(db, job, fresh)
+            selection = manifest or Manifest()
+            return collect(db, job, fresh, selection.batches, selection.retired)
     except subprocess.SubprocessError as exc:
         raise HTTPException(503, "OCR unavailable") from exc
     except (

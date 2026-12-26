@@ -24,6 +24,8 @@ class Submission(BaseModel):
     documents: Record
     policy: Record
     network: StrictBool
+    historical_refs: list[Record] = Field(default_factory=list)
+    terms_snapshot: Record | None = None
 
 
 class Terms(BaseModel):
@@ -129,6 +131,14 @@ def resolve(
         "total_billed",
     ):
         options = found.get(name, [])
+        if name == "total_billed" and len(options) > 1:
+            # Only reconcile alternate decimal scale. Never relax malformed money.
+            valid = all(
+                re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,2})?", v) for v in options
+            )
+            if valid and len({D(v) for v in options}) == 1 and D(options[0]) > 0:
+                issues.discard("conflict_total_billed")
+                options = options[:1]
         if not options:
             issues.add("missing_" + name)
         elif len(set(options)) > 1 and name != "patient_name":
@@ -445,6 +455,7 @@ def assess(data: Submission, terms: Terms | None) -> Record:
     raw = set(docs.get("issues", []))
     flags: set[str] = set()
     issues = raw & {
+        "verify_replacement",
         "verify_bill_similarity",
         "verify_invoice_collision",
         "unreadable_page",
@@ -670,22 +681,67 @@ def endpoint(data: Submission, x_intake_key: str = Header(default="")) -> Record
         raise HTTPException(404)
     plan = data.policy.get("Plan")
     terms = None
-    if plan in ("SMART", "SENIOR", "FAMILY"):
+    if data.terms_snapshot is not None:
+        try:
+            terms = Terms.model_validate(data.terms_snapshot)
+        except ValidationError:
+            raise HTTPException(409, "Invalid historical snapshot") from None
+        # Explanation retrieval independently verifies version, clause and quote.
+        # The persisted terms remain the only financial input for this replay.
+    elif plan in ("SMART", "SENIOR", "FAMILY"):
         base = os.getenv("POLICY_INTERNAL_BASE", "http://127.0.0.1:8004").rstrip("/")
         try:
             response = httpx.get(
                 f"{base}/internal/wording/{plan}",
-                params={"clause": "none"},
+                params={
+                    "clause": "none",
+                    **({"include_prior": "true"} if data.historical_refs else {}),
+                },
                 headers={"X-Intake-Key": key},
                 trust_env=False,
                 timeout=15,
             )
             response.raise_for_status()
-            terms = Terms.model_validate(response.json())
+            catalogue = response.json()
+            terms = Terms.model_validate(catalogue)
             if terms.plan != plan:
                 raise ValueError
+            # Only citation-only replays can select an archived edition. Never
+            # mix quotations across editions or override a supplied snapshot.
+            refs = data.historical_refs
+            if (
+                refs
+                and not historical_match(terms, refs)
+                and catalogue.get("prior_terms")
+            ):
+                archived = Terms.model_validate(catalogue["prior_terms"])
+                if archived.plan == plan and historical_match(archived, refs):
+                    terms = archived
         except (httpx.HTTPError, ValidationError, ValueError):
             raise HTTPException(503, "Policy lookup failed") from None
     from .workflow import run_review
 
-    return run_review(data, terms, key)
+    if data.historical_refs or data.terms_snapshot:
+        if terms is None or terms.plan != plan:
+            raise HTTPException(409, "Historical plan mismatch")
+        if any(ref.get("version") != terms.version for ref in data.historical_refs):
+            raise HTTPException(409, "Policy version changed")
+        if not historical_match(terms, data.historical_refs):
+            raise HTTPException(409, "Historical citation mismatch")
+    result = run_review(data, terms, key)
+    if terms:
+        result["terms_snapshot"] = terms.model_dump(exclude={"model", "explanation"})
+    return result
+
+
+def historical_match(terms: Terms, refs: list[Record]) -> bool:
+    return all(
+        ref.get("plan") == terms.plan
+        and ref.get("version") == terms.version
+        and ref.get("source") == terms.source
+        and ref.get("page", terms.page) == terms.page
+        and isinstance(ref.get("clause"), str)
+        and bool(ref.get("quote"))
+        and terms.quotes.get(ref.get("clause", "")) == ref["quote"]
+        for ref in refs
+    )

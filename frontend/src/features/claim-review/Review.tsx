@@ -1,3 +1,8 @@
+import { ActivityTimeline } from "./ActivityTimeline";
+import { MessageSquareText } from "lucide-react";
+import { Original } from "../documents/Original";
+import { Operations } from "./Operations";
+import { ActionDialog } from "../../components/ActionDialog";
 import { processingLabel } from "../claim-intake/submission";
 import { ClaimSummary, Ledger } from "./Presentation";
 import { Boundary, Loading } from "../../components/ui";
@@ -28,6 +33,14 @@ import {
   rupees,
 } from "../claims/domain";
 const Evidence = lazy(() => import("../documents/Evidence"));
+const stepLabels = new Map([
+  ["evidence", "Evidence reviewed"],
+  ["corroborated_name", "Name corroborated"],
+  ["date_consistency", "Dates checked"],
+  ["rules_and_fraud", "Policy rules and fraud checks"],
+  ["policy_explanation", "Policy explanation"],
+  ["verify_decision", "Recommendation validated"],
+]);
 const Assistant = lazy(() =>
   import("../assistant/Assistant").then((m) => ({ default: m.Assistant })),
 );
@@ -36,16 +49,27 @@ export function Review({
   job,
   user,
   back,
+  invalidate,
 }: {
   api: Api;
   job: string;
   user: string;
   back: () => void;
+  invalidate: () => void;
 }) {
+  const [settlement, track] = useState<Snapshot["state"]>();
+  const [notice, notify] = useState("");
+  useEffect(() => {
+    if (notice) {
+      const timer = setTimeout(() => notify(""), 6500);
+      return () => clearTimeout(timer);
+    }
+  }, [notice]);
   const [d, set] = useState<Detail>(),
     [error, err] = useState(""),
     [draft, confirmReview] = useState<Action>(),
     [assistant, showAssistant] = useState(false),
+    [expanded, expand] = useState(false),
     [tab, t] = useState("Checks"),
     [idx, i] = useState(0),
     [line, l] = useState(-1),
@@ -59,6 +83,7 @@ export function Review({
     const column = document.querySelector(".review-column");
     if (column && column.getBoundingClientRect().top < 0)
       column.scrollIntoView({ block: "start" });
+    if (tab === "Assistant") showAssistant(true);
     t(tab);
     requestAnimationFrame(() => {
       const el = clause ? document.getElementById("clause-" + clause) : null;
@@ -92,7 +117,11 @@ export function Review({
         if (processing(data.status) || processing(data.history?.[0]?.state))
           timer = window.setTimeout(read, 3000);
       } catch (e) {
-        if (active) err((e as Error).message);
+        if (active) {
+          err((e as Error).message);
+          if (!controller.signal.aborted)
+            timer = window.setTimeout(read, 12000);
+        }
       }
     }
     void read();
@@ -139,8 +168,10 @@ export function Review({
           ?.scrollIntoView({ block: "nearest" }),
       );
   };
+  const mine =
+    !!d && d.assigned_to === user && d.review_state !== "pending senior review";
   const canEdit =
-    !!d && mayReassess(d, demo) && !processing(d.history?.[0]?.state);
+    mine && !!d && mayReassess(d, demo) && !processing(d.history?.[0]?.state);
   const checks = a && r ? outstanding(r.fraud_flags, a.reasons) : [];
   if (!d && !error)
     return <Loading title="Loading recommendation and evidence…" />;
@@ -151,14 +182,69 @@ export function Review({
         <ArrowLeft />
         Back to queue
       </button>
-      <header>
-        <h1>{d?.claim_id ?? "Claim unavailable"}</h1>
+      <header className="patient-header">
+        <div>
+          <h1>
+            {r?.fields.patient_name || d?.claim_id || "Claim unavailable"}
+          </h1>
+          {d && (
+            <small>
+              {[
+                d.claim_id,
+                d.policy_number,
+                a?.citations[0]?.plan,
+                r?.fields.hospital_name ?? r?.fields.hospital,
+                r?.fields.admission_date,
+                r?.fields.discharge_date,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </small>
+          )}
+        </div>
         {d && (
           <span className="badge workflow-status">
             {stage(d)} · {demo ? "Read only" : readable(d.source)}
           </span>
         )}
+        {a && (
+          <button
+            onClick={() => openTab("Assistant")}
+            aria-pressed={tab === "Assistant"}
+          >
+            <MessageSquareText /> Ask ClaimIQ
+          </button>
+        )}
       </header>
+      {notice && (
+        <div className="saved-notice" role="status">
+          {notice}
+        </div>
+      )}
+      {d && (
+        <Operations
+          settlement={settlement}
+          done={(message) => {
+            notify(message);
+            confirmReview(undefined);
+            invalidate();
+            bump((n) => n + 1);
+            requestAnimationFrame(() =>
+              document.querySelector<HTMLElement>(".operations")?.focus(),
+            );
+          }}
+          key={[job, user, d.ownership, d.history?.[0]?.revision].join("-")}
+          d={d}
+          user={user}
+          api={api}
+          reload={() => {
+            invalidate();
+            confirmReview(undefined);
+            bump((n) => n + 1);
+          }}
+          decision={() => openTab("Decision")}
+        />
+      )}
       {d && !a && (
         <section className="panel pad" role="status">
           <h2>{processingLabel(d.status, d.processing_stage)}</h2>
@@ -199,7 +285,12 @@ export function Review({
       )}
       {d && a && r && (
         <>
-          <div className="split">
+          <ClaimSummary a={a} open={openTab} />
+          <div
+            className={
+              tab === "Assistant" && expanded ? "split chat-wide" : "split"
+            }
+          >
             <Boundary title="Loading source pages">
               <Evidence
                 key={a.documents.revision}
@@ -318,13 +409,14 @@ export function Review({
                   Eligibility and payment remain unverified.
                 </p>
               )}
-              <ClaimSummary detail={d} a={a} open={openTab} />
-              {user !== "sample-viewer" && d.source !== "eval" && (
+
+              {!demo && d.source !== "eval" && (
                 <Refresh
                   ref={corrections}
                   api={api}
                   jobs={{ [job]: d.history?.[0]?.revision ?? 0 }}
                   detail={d}
+                  readOnly={!mine && !d.reviewed_at}
                   done={() => bump((n) => n + 1)}
                   view={view}
                 />
@@ -337,29 +429,6 @@ export function Review({
                   available for review.
                 </p>
               )}
-              {!assistant ? (
-                <button className="link" onClick={() => showAssistant(true)}>
-                  Open claim assistant
-                </button>
-              ) : (
-                <Boundary title="Opening assistant">
-                  <Assistant
-                    claim={d.claim_id}
-                    key={a.documents.revision + "-" + d.history?.[0]?.revision}
-                    api={api}
-                    job={job}
-                    pages={pages}
-                    view={(page, line) => {
-                      view(page, line);
-                      requestAnimationFrame(() =>
-                        document
-                          .querySelector(".evidence")
-                          ?.scrollIntoView({ block: "nearest" }),
-                      );
-                    }}
-                  />
-                </Boundary>
-              )}
               <div
                 className="tabs detail-tabs"
                 role="group"
@@ -370,6 +439,7 @@ export function Review({
                   "Bill lines",
                   "Policy",
                   "History",
+                  "Assistant",
                   ...(user === "sample-viewer" ? [] : ["Decision"]),
                 ].map((s) => (
                   <button
@@ -378,10 +448,53 @@ export function Review({
                     className={tab === s ? "on" : ""}
                     onClick={() => openTab(s)}
                   >
-                    {s === "Checks" ? s + " (" + checks.length + ")" : s}
+                    {s === "Checks"
+                      ? s + " (" + checks.length + ")"
+                      : s === "Decision" && mine && !d.reviewed_at
+                        ? "Record decision"
+                        : s}
                   </button>
                 ))}
               </div>
+              {assistant && (
+                <div hidden={tab !== "Assistant"}>
+                  <Boundary title="Opening assistant">
+                    <Assistant
+                      open={tab === "Assistant"}
+                      expanded={expanded}
+                      toggle={() => expand((v) => !v)}
+                      claim={d.claim_id}
+                      key={[
+                        user,
+                        job,
+                        d.successful_revision,
+                        a.documents.revision,
+                        d.history?.[0]?.revision,
+                        d.history?.[0]?.state,
+                      ].join("-")}
+                      suggestions={checks.map((x) => readable(x.code))}
+                      officer={user}
+                      revision={
+                        d.successful_revision ??
+                        d.history?.find((h) => h.state === "ready")?.revision ??
+                        0
+                      }
+                      policy={(clause) => openTab("Policy", clause)}
+                      api={api}
+                      job={job}
+                      pages={pages}
+                      view={(page, line) => {
+                        view(page, line);
+                        requestAnimationFrame(() =>
+                          document
+                            .querySelector(".evidence")
+                            ?.scrollIntoView({ block: "nearest" }),
+                        );
+                      }}
+                    />
+                  </Boundary>
+                </div>
+              )}
               {tab === "Checks" && checks.length > 0 && (
                 <div className="tasks">
                   <div className="review-head">
@@ -404,6 +517,13 @@ export function Review({
                           {d.reviewed_at ? "At review" : "Open"}
                         </summary>
                         <p>{action}</p>
+                        <small>
+                          {r.decision === "query"
+                            ? "Blocks automatic clearance · officer verification required"
+                            : "Check before recording a decision"}{" "}
+                          {fields.length > 0 &&
+                            " · " + fields.map(readable).join(", ")}
+                        </small>
                         {canEdit && fields.length > 0 && (
                           <button
                             className="link"
@@ -535,9 +655,27 @@ export function Review({
                       open={n === 0}
                     >
                       <summary>
-                        {x.plan} § {x.clause} · Page {x.page}
+                        {x.plan} · {x.version || "Version unavailable"} §{" "}
+                        {x.clause}
                       </summary>
-                      <small>POLICY WORDING</small>
+                      <small>Assessment wording</small>
+                      {!demo && x.version && (
+                        <Original
+                          key={[
+                            job,
+                            d.history?.[0]?.revision,
+                            d.history?.[0]?.state,
+                            n,
+                          ].join("-")}
+                          api={api}
+                          path={path}
+                          index={n}
+                          revision={
+                            d.history?.find((h) => h.state === "ready")
+                              ?.revision ?? 0
+                          }
+                        />
+                      )}
                       <blockquote>
                         {x.quote || "Quotation unavailable"}
                       </blockquote>
@@ -570,45 +708,15 @@ export function Review({
                     <ol>
                       {a.workflow.steps.map((step) => (
                         <li key={step.step}>
-                          {step.step.replaceAll("_", " ")} · +{step.elapsed_ms}{" "}
-                          ms
+                          {stepLabels.get(step.step) ?? "Processing step"} · +
+                          {step.elapsed_ms} ms
                         </li>
                       ))}
                     </ol>
                   </details>
                 </article>
               )}
-              {!demo &&
-                tab === "History" &&
-                d.audit.map((x, n) => (
-                  <article key={n}>
-                    <b>
-                      {x.actor} · {readable(x.event)}
-                    </b>
-                    <p>
-                      {new Date(x.at).toLocaleString("en-IN", {
-                        timeZone: "Asia/Kolkata",
-                      })}{" "}
-                      IST
-                    </p>
-                    {x.detail.before && x.detail.after && (
-                      <p>
-                        {x.detail.before.decision} ·{" "}
-                        {rupees(x.detail.before.payable_amount)} →{" "}
-                        <strong>
-                          {x.detail.after.decision} ·{" "}
-                          {rupees(x.detail.after.payable_amount)}
-                        </strong>
-                        <br />
-                        {x.detail.after.reason}
-                      </p>
-                    )}
-                    <details>
-                      <summary>Audit record</summary>
-                      <pre>{JSON.stringify(x.detail, null, 2)}</pre>
-                    </details>
-                  </article>
-                ))}
+              {!demo && tab === "History" && <ActivityTimeline d={d} />}
               {user !== "sample-viewer" &&
                 tab === "Decision" &&
                 processing(d.history?.[0]?.state) && (
@@ -628,20 +736,31 @@ export function Review({
                     <p>{after?.reason}</p>
                     {d.source === "manual" &&
                       after &&
-                      after.decision !== "query" &&
-                      (d.can_submit ? (
-                        <CoreStatus
-                          key={revision}
-                          api={api}
-                          path={path}
-                          owner={review?.actor === user}
-                          busy={busy}
-                          send={() => void save("submit", {})}
-                        />
-                      ) : (
-                        <p>Core submission disabled for this deployment.</p>
-                      ))}
+                      after.decision !== "query" && (
+                        <>
+                          <CoreStatus
+                            track={track}
+                            key={revision}
+                            api={api}
+                            path={path}
+                            enabled={d.can_submit}
+                            owner={review?.actor === user}
+                            busy={busy}
+                            send={() => save("submit", {})}
+                          />
+                          {!d.can_submit && (
+                            <p>Core submission disabled for this deployment.</p>
+                          )}
+                        </>
+                      )}
                   </article>
+                ) : !mine ||
+                  d.review_state === "awaiting evidence" ||
+                  d.history?.[0]?.state === "failed" ? (
+                  <p>
+                    Start or accept review and resolve outstanding requests or
+                    failed reassessments before deciding.
+                  </p>
                 ) : (
                   <form
                     key={d.history?.[0]?.revision ?? 0}
@@ -775,6 +894,7 @@ export function Review({
                 confirmReview(undefined);
                 void save("review", {
                   ...draft,
+                  ownership: d.ownership,
                   revision: d?.history?.[0]?.revision ?? 0,
                 });
               }}
@@ -805,9 +925,10 @@ export function Review({
 const statuses = {
   not_sent: "Awaiting submission",
   unconfirmed: "No reference returned. Check the sandbox before recovery.",
-  pending: "Awaiting verification",
-  attention: "Automatic checks stopped. Review the reference.",
-  matched: "Reference and amount verified",
+  pending: "Submitted · reconciliation pending",
+  attention:
+    "Submitted · reconciliation needs attention. Review the reference.",
+  matched: "Reconciled · reference and amount verified",
 };
 type Snapshot = {
   state: keyof typeof statuses;
@@ -825,6 +946,8 @@ function ist(value: string) {
   );
 }
 function CoreStatus({
+  track,
+  enabled,
   api,
   path,
   owner,
@@ -833,10 +956,13 @@ function CoreStatus({
 }: {
   api: Api;
   path: string;
+  enabled: boolean;
   owner: boolean;
   busy: boolean;
-  send: () => void;
+  track: (state?: Snapshot["state"]) => void;
+  send: () => Promise<void>;
 }) {
+  const [confirmSend, showSend] = useState(false);
   const [info, set] = useState<Snapshot>(),
     [failed, fail] = useState(false),
     [tick, reload] = useState(0);
@@ -848,11 +974,13 @@ function CoreStatus({
         const data = await api<Snapshot>(path + "/core");
         if (!active) return;
         set(data);
+        track(data.state);
         fail(false);
         if (data.state === "pending") timer = window.setTimeout(read, 15000);
       } catch {
         if (active) {
           set(undefined);
+          track(undefined);
           fail(true);
         }
       }
@@ -862,11 +990,22 @@ function CoreStatus({
       active = false;
       clearTimeout(timer);
     };
-  }, [api, path, tick]);
-  const action = coreAction(info?.state ?? "", owner);
+  }, [api, path, tick, track]);
+  const action = enabled && coreAction(info?.state ?? "", owner);
   return (
     <div className="core-card" data-state={info?.state}>
       <small>CORE SYSTEM · SOAP</small>
+      {action && confirmSend && (
+        <ActionDialog
+          title={action}
+          action={action}
+          close={() => showSend(false)}
+          submit={send}
+        >
+          Send the recorded decision to the SOAP sandbox? Check the reference
+          and amount before continuing.
+        </ActionDialog>
+      )}
       <h3 role="status">
         {failed
           ? "Status unavailable"
@@ -893,12 +1032,7 @@ function CoreStatus({
       ))}
       {!owner && <p>Only the reviewing officer can take action.</p>}
       {action && (
-        <button
-          disabled={busy}
-          onClick={() => {
-            if (confirm(action + " in the SOAP sandbox?")) send();
-          }}
-        >
+        <button disabled={busy} onClick={() => showSend(true)}>
           {action}
         </button>
       )}

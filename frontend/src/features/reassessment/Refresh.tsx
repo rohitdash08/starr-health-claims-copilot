@@ -1,3 +1,5 @@
+import { LineChanges } from "./LineChanges";
+import { Original } from "../documents/Original";
 import {
   useImperativeHandle,
   type Ref,
@@ -25,6 +27,18 @@ export type Correction = {
 };
 type Result = NonNullable<Detail["assessment"]>["result"];
 export type Revision = {
+  prior_ledger?: NonNullable<Detail["assessment"]>["ledger"];
+  retired_pages?: number[];
+  attempts?: number;
+  started?: string;
+  finished?: string;
+  receipt?: {
+    replaces?: number;
+    names: string[];
+    ordinals: number[];
+    category: string;
+    notes: string;
+  };
   revision: number;
   previous: number;
   reason: string;
@@ -39,7 +53,12 @@ export type Revision = {
   edit?: Correction;
   prior_value?: unknown;
   prior_reasons?: string[];
-  citations?: { version?: string; model?: string }[];
+  citations?: {
+    clause?: string;
+    quote?: string;
+    version?: string;
+    model?: string;
+  }[];
 };
 export const active = (state?: string) =>
   state === "queued" || state === "processing";
@@ -50,6 +69,8 @@ export type CorrectionForm = {
 export function Refresh({
   ref,
   api,
+  readOnly,
+  versions,
   labels,
   jobs,
   done,
@@ -62,6 +83,8 @@ export function Refresh({
   done: () => void;
   detail?: Detail;
   view?: (page: Page, line: number) => void;
+  readOnly?: boolean;
+  versions?: Record<string, number>;
   labels?: string[];
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -73,7 +96,7 @@ export function Refresh({
     latest = history[0],
     a = detail?.assessment;
   const count = Object.keys(jobs).length;
-  const allowed = !detail || mayReassess(detail, false);
+  const allowed = !readOnly && (!detail || mayReassess(detail, false));
   const entries = (a?.documents.pages ?? []).flatMap((p) =>
     p.fields
       .filter(
@@ -174,6 +197,11 @@ export function Refresh({
           <summary>Recommendation history ({history.length})</summary>
           {history.map((h, i) => {
             const next = i === 0 ? a.result : history[i - 1].before;
+            const current =
+              i === 0 ? a.reasons : (history[i - 1].prior_reasons ?? []);
+            const prior = h.prior_reasons ?? [];
+            const refs =
+              (i === 0 ? a.citations : history[i - 1].citations) ?? [];
             const diff =
               paise(next.payable_amount) - paise(h.before.payable_amount);
             return (
@@ -186,6 +214,99 @@ export function Refresh({
                   {new Date(h.requested).toLocaleString()}
                 </p>
                 <p>{h.reason}</p>
+                {h.state === "ready" && (
+                  <LineChanges
+                    before={h.prior_ledger}
+                    after={i === 0 ? a.ledger : history[i - 1].prior_ledger}
+                  />
+                )}
+                {h.receipt?.replaces != null && (
+                  <p>
+                    File {h.receipt.replaces + 1}{" "}
+                    {h.state === "ready"
+                      ? "superseded by"
+                      : "proposed for replacement by"}{" "}
+                    file {h.receipt.ordinals[0] + 1}
+                    {detail &&
+                      h.retired_pages?.map((page) => (
+                        <PriorImage
+                          key={page}
+                          page={page}
+                          api={api}
+                          path={
+                            "/" +
+                            detail.job +
+                            "/" +
+                            h.receipt!.replaces +
+                            "/" +
+                            page
+                          }
+                        />
+                      ))}
+                  </p>
+                )}
+                {!h.citations?.length && (
+                  <p>Historical policy evidence unavailable.</p>
+                )}
+                {detail &&
+                  h.citations?.map(
+                    (ref, index) =>
+                      ref.version && (
+                        <details key={index}>
+                          <summary>
+                            Prior §{ref.clause} · {ref.version}
+                          </summary>
+                          <p>{ref.quote}</p>
+                          <Original
+                            api={api}
+                            path={"/" + detail.job}
+                            index={index}
+                            revision={h.previous}
+                          />
+                        </details>
+                      ),
+                  )}
+                {h.receipt && (
+                  <p>
+                    Received · {h.receipt.category} ·{" "}
+                    {h.receipt.names
+                      .map(
+                        (name, j) =>
+                          "#" + (h.receipt!.ordinals[j] + 1) + " " + name,
+                      )
+                      .join(", ")}{" "}
+                    · {h.receipt.notes}
+                  </p>
+                )}
+                {h.state === "ready" && (
+                  <>
+                    <p>
+                      Resolved checks ·{" "}
+                      {prior
+                        .filter((x) => !current.includes(x))
+                        .map(readable)
+                        .join(", ") || "None"}
+                    </p>
+                    <p>
+                      Outstanding ·{" "}
+                      {current
+                        .map(
+                          (x) =>
+                            (prior.includes(x) ? "" : "New · ") + readable(x),
+                        )
+                        .join(", ") || "None"}
+                    </p>
+
+                    {[h.citations ?? [], refs].map((list, j) => (
+                      <p key={j}>
+                        {j ? "Current" : "Previous"} clauses ·{" "}
+                        {list
+                          .map((x) => x.version + " §" + x.clause)
+                          .join(", ") || "None"}
+                      </p>
+                    ))}
+                  </>
+                )}
                 <p>
                   Prior checks ·{" "}
                   {h.prior_reasons?.map(readable).join(", ") || "None recorded"}
@@ -261,9 +382,14 @@ export function Refresh({
               await api("/reassess", {
                 token: id,
                 jobs,
+                team: !!versions,
+                ownership:
+                  versions ??
+                  (detail ? { [detail.job]: detail.ownership } : {}),
                 reason,
                 edit,
-                scope: data.get("scope"),
+                retain_original: data.has("retain_original"),
+                scope: data.has("retain_original") ? "full" : data.get("scope"),
                 finalized: data.has("finalized"),
               });
               dialog.current?.close();
@@ -277,6 +403,13 @@ export function Refresh({
             }
           }}
         >
+          {latest?.state === "failed" && latest.receipt?.replaces != null && (
+            <label>
+              <input type="checkbox" name="retain_original" />
+              Withdraw failed replacement and re-extract both files for manual
+              review. The original remains active.
+            </label>
+          )}
           {labels && <p>Selected claims · {labels.join(", ")}</p>}
           <h2>
             {selected
@@ -380,5 +513,49 @@ export function Refresh({
         </form>
       </dialog>
     </section>
+  );
+}
+
+function PriorImage({
+  page,
+  api,
+  path,
+}: {
+  page: number;
+  api: Api;
+  path: string;
+}) {
+  const [src, set] = useState(""),
+    [busy, wait] = useState(false),
+    [error, fail] = useState("");
+  useEffect(() => {
+    if (!busy) return;
+    const ctrl = new AbortController();
+    api<Blob>(path, undefined, true, { signal: ctrl.signal })
+      .then((blob) => {
+        if (!ctrl.signal.aborted) set(URL.createObjectURL(blob));
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) fail("Original page unavailable.");
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) wait(false);
+      });
+    return () => ctrl.abort();
+  }, [busy, path, api]);
+  useEffect(
+    () => () => {
+      if (src) URL.revokeObjectURL(src);
+    },
+    [src],
+  );
+  return src ? (
+    <a target="_blank" rel="noopener noreferrer" href={src}>
+      Open original page {page}
+    </a>
+  ) : (
+    <button className="ghost" disabled={busy} onClick={() => wait(true)}>
+      {error || "Load original page " + page}
+    </button>
   );
 }

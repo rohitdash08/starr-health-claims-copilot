@@ -1,5 +1,13 @@
 import { useState, useEffect, useRef } from "react";
-import { ZoomIn, ZoomOut } from "lucide-react";
+import { IconButton } from "../../components/ui";
+import {
+  RotateCw,
+  Maximize,
+  Minimize,
+  MoveHorizontal,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
 import type { Api } from "../../services/api";
 import { rupees, type Page } from "../claims/domain";
 function Preview({
@@ -14,6 +22,8 @@ function Preview({
   line: number;
 }) {
   const [src, set] = useState(""),
+    [turn, rotate] = useState(0),
+    [ratio, shape] = useState(1),
     [zoom, z] = useState(100),
     [attempt, retry] = useState(0);
   const mark = useRef<HTMLDivElement>(null);
@@ -42,30 +52,73 @@ function Preview({
     mark.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   useEffect(() => {
     focus();
-  }, [line, zoom]);
+  }, [line, zoom, turn]);
+  const [full, expand] = useState(!!document.fullscreenElement),
+    [failure, report] = useState("");
+  const toolbar = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const bar = toolbar.current!;
+    function changed() {
+      const enabled = document.fullscreenElement === bar.closest(".evidence");
+      expand(enabled);
+      if (!document.fullscreenElement)
+        bar.querySelector<HTMLButtonElement>("[data-expand]")?.focus();
+    }
+    document.addEventListener("fullscreenchange", changed);
+    return () => document.removeEventListener("fullscreenchange", changed);
+  }, []);
+  async function resize() {
+    report("");
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await toolbar.current!.closest(".evidence")!.requestFullscreen();
+    } catch {
+      report(
+        "Fullscreen unavailable. Try opening the claim in a supported browser.",
+      );
+    }
+  }
   return (
     <>
-      <aside>
-        <button
-          className="ghost"
-          aria-label="Zoom out"
-          onClick={() => z(Math.max(75, zoom - 25))}
+      <div
+        role="group"
+        ref={toolbar}
+        aria-label="Evidence viewer controls"
+        className="viewer-tools"
+      >
+        <IconButton
+          label="Rotate clockwise"
+          onClick={() => rotate((x) => (x + 1) % 4)}
+        >
+          <RotateCw />
+        </IconButton>
+        <IconButton
+          label="Zoom out"
+          disabled={zoom <= 75}
+          onClick={() => z(zoom - 25)}
         >
           <ZoomOut />
-        </button>
-        {src && src !== "error" && <img className="thumb" alt="" src={src} />}
-        {zoom}%
-        <button
-          className="ghost"
-          aria-label="Zoom in"
-          onClick={() => z(Math.min(300, zoom + 25))}
+        </IconButton>
+        <output aria-label="Zoom">{zoom}%</output>
+        <IconButton
+          label="Zoom in"
+          disabled={zoom >= 300}
+          onClick={() => z(zoom + 25)}
         >
           <ZoomIn />
-        </button>
-        <button className="ghost" onClick={() => z(100)}>
-          Fit to width
-        </button>
-      </aside>
+        </IconButton>
+        <IconButton label="Fit to width" onClick={() => z(100)}>
+          <MoveHorizontal />
+        </IconButton>
+        <IconButton
+          data-expand
+          label={full ? "Exit fullscreen (Esc)" : "Fullscreen"}
+          onClick={resize}
+        >
+          {full ? <Minimize /> : <Maximize />}
+        </IconButton>
+      </div>
+      {failure && <p role="alert">{failure}</p>}
       <p>
         {row
           ? row.text + " · OCR confidence " + Math.round(row.confidence) + "%"
@@ -73,24 +126,46 @@ function Preview({
       </p>
       <div className="paper">
         {src && src !== "error" ? (
-          <div style={{ width: zoom + "%", position: "relative" }}>
-            <img
-              onLoad={focus}
-              alt={"Document " + (p.ordinal + 1) + " page " + p.page}
-              src={src}
-            />
-            {row && (
-              <div
-                className="mark"
-                ref={mark}
-                style={{
-                  left: row.box[0] * 100 + "%",
-                  top: row.box[1] * 100 + "%",
-                  width: (row.box[2] - row.box[0]) * 100 + "%",
-                  height: (row.box[3] - row.box[1]) * 100 + "%",
+          <div
+            style={{
+              width: zoom + "%",
+              aspectRatio: String(turn % 2 ? 1 / ratio : ratio),
+              position: "relative",
+            }}
+          >
+            <div
+              style={{
+                width: (turn % 2 ? ratio * 100 : 100) + "%",
+                position: "absolute",
+                top: "50%",
+                left: "50%",
+                transform: "translate(-50%,-50%) rotate(" + turn * 90 + "deg)",
+              }}
+            >
+              <img
+                onLoad={(e) => {
+                  shape(
+                    e.currentTarget.naturalWidth /
+                      e.currentTarget.naturalHeight,
+                  );
+                  focus();
                 }}
+                alt={"Document " + (p.ordinal + 1) + " page " + p.page}
+                src={src}
               />
-            )}
+              {row && (
+                <div
+                  className="mark"
+                  ref={mark}
+                  style={{
+                    left: row.box[0] * 100 + "%",
+                    top: row.box[1] * 100 + "%",
+                    width: (row.box[2] - row.box[0]) * 100 + "%",
+                    height: (row.box[3] - row.box[1]) * 100 + "%",
+                  }}
+                />
+              )}
+            </div>
           </div>
         ) : src ? (
           <button

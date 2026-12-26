@@ -1,0 +1,9 @@
+services:
+  document:
+    volumes:
+      - type: bind
+        source: ${CLAIMIQ_POLICY_ARCHIVE:?Provide private policy archive path}
+        target: /opt/claimiq/policies
+        read_only: true
+        bind:
+          create_host_path: false

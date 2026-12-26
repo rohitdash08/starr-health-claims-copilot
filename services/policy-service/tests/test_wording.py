@@ -159,3 +159,25 @@ def test_bad_output_is_not_cached(
     assert fake.call_args.kwargs["json"]["format"]["properties"]["quote"]["enum"] == [
         "exact"
     ]
+
+
+@pytest.mark.parametrize("plan", ["SMART", "FAMILY", "SENIOR"])
+def test_replay_catalogue_is_explicit_and_preserves_legacy_quotes(
+    monkeypatch: pytest.MonkeyPatch, plan: str
+) -> None:
+    from policy_service.wording import wording
+
+    monkeypatch.setenv("INTAKE_KEY", "fixture")
+    current = wording(plan, "fixture", "none")
+    assert "prior_terms" not in current
+    old = wording(plan, "fixture", "none", include_prior=True)["prior_terms"]
+    assert old["version"] == current["version"] == "starr-v1.1"
+    assert old["quotes"]["2.1"] == "subject to the limits in Section 4"
+    assert {c for c, text in old["quotes"].items() if current["quotes"][c] != text} == {
+        "2.1",
+        "4.1",
+        "4.2",
+        "4.3",
+    }
+    for field in old.keys() - {"quotes"}:
+        assert old[field] == current[field]

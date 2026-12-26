@@ -1,5 +1,13 @@
 import type { Row } from "./domain.ts";
 export type Queue = {
+  activity?: Record<string, number>;
+  senior?: boolean;
+  waiting?: number;
+  escalated?: number;
+  processing_seconds?: number;
+  assigned?: number;
+  unassigned?: number;
+  refreshing?: number;
   profile?: [string, string];
   operator?: boolean;
   counts: number[];
@@ -30,6 +38,7 @@ export function duration(seconds: number) {
       : Math.floor(n / 3600) + "h " + Math.floor((n % 3600) / 60) + "m";
 }
 export type Filters = {
+  owner?: string;
   stage: number;
   decision: string;
   scope: string;
@@ -39,6 +48,7 @@ export type Filters = {
   page: number;
 };
 export const defaults = (demo: boolean): Filters => ({
+  owner: "all",
   stage: 0,
   decision: "all",
   scope: "all",
@@ -52,6 +62,9 @@ export function query(filters: Filters) {
   return (
     "/queue?" +
     new URLSearchParams({
+      ...(filters.owner && filters.owner !== "all"
+        ? { owner: filters.owner }
+        : {}),
       stage: String(stage),
       decision,
       flagged: String(scope === "flags"),

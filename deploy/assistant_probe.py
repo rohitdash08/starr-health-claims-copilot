@@ -2,14 +2,22 @@
 
 import os
 import time
+
 import httpx
-from claims_service.assistant import Evidence, rank
+from claims_service.assistant import Evidence, inference_lease, rank
 
 model = os.environ["CLAIMIQ_OLLAMA_MODEL"]
 start = time.monotonic()
-with httpx.Client(
-    base_url="http://ollama:11434", timeout=180, trust_env=False
-) as client:
+with (
+    inference_lease(start + 25) as acquired,
+    httpx.Client(
+        base_url=os.getenv("CLAIMIQ_OLLAMA_BASE", "http://ollama:11434").rstrip("/"),
+        timeout=180,
+        trust_env=False,
+    ) as client,
+):
+    if not acquired:
+        raise SystemExit("Assistant busy. Retry the diagnostic later.")
     result = client.post(
         "/api/generate",
         json={

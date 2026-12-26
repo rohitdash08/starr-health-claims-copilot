@@ -17,6 +17,9 @@
   color: var(--slate);
 }
 .deductions p {
+  flex-wrap: wrap;
+  padding-block: 6px;
+  border-bottom: 1px solid var(--line);
   display: flex;
   justify-content: space-between;
   gap: 6px;
@@ -29,7 +32,12 @@ body {
   font-size: clamp(32px, 3.85vw, 56px);
   text-wrap: balance;
 }
+.hero > section:first-child > p {
+  max-width: 48ch;
+  line-height: 1.65;
+}
 .workflow.panel {
+  border-top: 4px solid var(--teal);
   padding: 22px;
 }
 .example {
@@ -55,6 +63,8 @@ body {
   flex-wrap: wrap;
 }
 .workflow .tour {
+  border-left: 3px solid transparent;
+  padding: 12px;
   width: 100%;
   justify-content: start;
   text-align: left;
@@ -63,7 +73,8 @@ body {
   white-space: normal;
   border-radius: 4px;
 }
-.tour[aria-pressed="true"] {
+.workflow .tour:is(:hover, [aria-pressed="true"]) {
+  border-left-color: var(--teal);
   background: var(--tint);
   color: var(--teal);
 }
@@ -159,11 +170,36 @@ body {
   color: #aefcf3;
 }
 .desk nav .profile {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: left;
   margin-top: auto;
-  padding: 12px 8px;
+  border-top: 1px solid #ffffff33;
+  padding: 12px 4px;
   color: white;
 }
-.compact nav :is(.brand, span, small, .profile) {
+.identity span {
+  display: block;
+  margin-top: 3px;
+}
+.initials {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: #b1efe6;
+  color: #103451;
+  flex: none;
+  font-weight: 700;
+}
+.compact nav .profile {
+  justify-content: center;
+}
+.compact nav :is(.brand, span, small, .identity) {
   display: none;
 }
 .compact nav button {
@@ -517,8 +553,13 @@ body {
     flex-shrink: 0;
     margin: 0;
   }
-  .desk nav small,
   .desk nav .profile {
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .desk nav small,
+  .desk nav .identity {
     display: none;
   }
   .desk nav button {
@@ -563,4 +604,147 @@ body {
   .desk .queue-panel > header {
     padding-right: 108px;
   }
+}
+
+.desk .totals {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+}
+.desk .totals > div {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  gap: 6px;
+  padding: 14px;
+  background: #f4f8fb;
+  overflow: auto;
+  border-radius: 8px;
+  color: var(--slate);
+}
+.desk .totals > div:last-of-type {
+  background: #eaf8f5;
+}
+.desk .totals > div:last-of-type b {
+  color: #00635a;
+}
+.totals b,
+.money-grid strong,
+.deductions b,
+.example b {
+  white-space: nowrap;
+  overflow-wrap: normal;
+  font-variant-numeric: tabular-nums;
+}
+.money-grid > div {
+  overflow: auto;
+}
+.deductions {
+  padding: 10px 14px;
+  background: #f6f9fb;
+  border-radius: 6px;
+  margin-block: 8px;
+}
+.deductions summary {
+  cursor: pointer;
+  font-weight: 650;
+  color: #00645f;
+}
+.work-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+  gap: 8px;
+}
+.work-metrics div {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background: #f4f8fb;
+  padding: 12px;
+  border-radius: 6px;
+}
+.work-metrics dt {
+  font-size: 13px;
+  color: var(--slate);
+}
+.work-metrics dd {
+  margin: 6px 0 0;
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--navy);
+}
+.performance-grid td {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.viewer-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-block: 10px;
+}
+.viewer-tools button.ghost {
+  height: 36px;
+  width: 36px;
+  padding: 6px;
+}
+.viewer-tools output {
+  text-align: center;
+  min-width: 46px;
+  font-variant-numeric: tabular-nums;
+}
+.desk .split > .panel.evidence:fullscreen {
+  height: 100dvh;
+  max-height: none;
+  background: white;
+  overflow: auto;
+  padding: 1rem;
+  position: fixed;
+  inset: 0;
+}
+.desk .evidence:fullscreen .paper {
+  height: 72dvh;
+  max-height: none;
+}
+.workload {
+  margin-bottom: 1rem;
+  min-width: 0;
+}
+.workload summary {
+  cursor: pointer;
+  font-weight: 650;
+  padding: 0.6rem 0;
+}
+.workload .badge {
+  margin: 0.25rem;
+}
+.performance-grid {
+  overflow: auto;
+  margin-block: 1rem;
+}
+.performance-grid table {
+  width: 100%;
+  min-width: 36rem;
+  table-layout: auto;
+}
+.performance-grid caption {
+  text-align: left;
+  font-weight: 700;
+  padding: 0.5rem;
+  background: #e7f6f5;
+}
+.performance-grid :is(th, td) {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  padding: 0.55rem;
+  white-space: normal;
+}
+.performance-grid th:first-child {
+  text-align: left;
+}
+.help-body form {
+  align-items: center;
+  flex-wrap: wrap;
+}
+.help-body form input {
+  flex: 1 1 12rem;
 }
