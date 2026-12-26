@@ -411,3 +411,51 @@ def test_retrieval_cannot_override_deductions(
         "verified" if plan == "SMART" else "no_matching_clause"
     )
     assert output["result"]["payable_amount"] == 22000
+
+
+def test_unresolved_replacement_preserves_other_checks() -> None:
+    data, terms = fixture()
+    data.documents["issues"] = ["verify_replacement", "verify_invoice_collision"]
+    out = assess(data, terms)
+    assert out["result"]["decision"] == "query"
+    assert {"verify_replacement", "verify_invoice_collision"} <= set(out["reasons"])
+    data.documents["issues"] = ["verify_invoice_collision"]
+    remaining = assess(data, terms)
+    assert "verify_invoice_collision" in remaining["reasons"]
+    assert remaining["result"]["decision"] == "query"
+
+
+def test_historical_terms_require_exact_provenance() -> None:
+    from adjudication_service.assessment import historical_match
+
+    _, terms = fixture()
+    ref = dict(
+        plan=terms.plan,
+        version=terms.version,
+        clause="5.1",
+        source=terms.source,
+        quote=terms.quotes["5.1"],
+    )
+    assert historical_match(terms, [ref])
+    for key in ("plan", "version", "source", "quote", "clause"):
+        assert not historical_match(terms, [{**ref, key: "changed"}])
+
+
+def test_decimal_format_is_not_a_second_total() -> None:
+    data, terms = fixture()
+    fields = [
+        f
+        for page in data.documents["pages"]
+        for f in page["fields"]
+        if f["field"] == "total_billed"
+    ]
+    total = Decimal(str(fields[0]["value"]))
+    fields[0]["value"] = format(total, ".2f")
+    extra = {"field": "total_billed", "value": str(int(total))}
+    data.documents["pages"][0]["fields"].append(extra)
+    data.documents["issues"] = ["conflict_total_billed", "verify_ocr_amount"]
+    result = assess(data, terms)
+    assert "conflict_total_billed" not in result["reasons"]
+    assert "verify_ocr_amount" in result["reasons"]
+    extra["value"] = str(total + Decimal("0.01"))
+    assert "conflict_total_billed" in assess(data, terms)["reasons"]
