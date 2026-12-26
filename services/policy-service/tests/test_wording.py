@@ -83,7 +83,7 @@ def test_retry_after_invalid_and_timeout(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(httpx, "post", fake)
     assert [interpret("mock", "http://local", "exact") for _ in range(4)] == [
         "",
-        "",
+        "safe",
         "safe",
         "safe",
     ]
@@ -123,3 +123,39 @@ def test_bedrock_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     assert client.converse.call_count == 2
     assert client.converse.call_args.kwargs["modelId"] == wording.BEDROCK_MODEL
     _validated.cache_clear()
+
+
+def test_grouped_amount_and_citation() -> None:
+    from policy_service.wording import ExplanationError, validate
+
+    quote = "Surgery up to INR 40,000 per eye."
+    text = "INR 40000, per eye."
+    assert validate({"quote": quote, "explanation": text}, quote) == text
+    for value in ("40001", "40000%", "41,000"):
+        with pytest.raises(ExplanationError, match="unsupported_number"):
+            validate({"quote": quote, "explanation": value}, quote)
+
+
+@pytest.mark.parametrize(
+    "raw,category",
+    [("", "empty_response"), ("bad", "jsondecodeerror"), ("{}", "invalid_structure")],
+)
+def test_bad_output_is_not_cached(
+    monkeypatch: pytest.MonkeyPatch, raw: str, category: str
+) -> None:
+    from unittest.mock import Mock
+
+    _validated.cache_clear()
+    fake = Mock(
+        return_value=httpx.Response(
+            200, json={"response": raw}, request=httpx.Request("POST", "http://local")
+        )
+    )
+    monkeypatch.setattr(httpx, "post", fake)
+    diag: dict[str, str] = {}
+    assert interpret("mock", "http://local", "exact", diag) == ""
+    assert fake.call_count == 2 and diag["error"] == category
+    assert _validated.cache_info().currsize == 0
+    assert fake.call_args.kwargs["json"]["format"]["properties"]["quote"]["enum"] == [
+        "exact"
+    ]
