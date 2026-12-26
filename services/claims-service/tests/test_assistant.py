@@ -72,6 +72,7 @@ def test_answers_link_to_one_claim(monkeypatch: pytest.MonkeyPatch) -> None:
         ("text", "fallback"),
         ('{"ids":[-1]}', "fallback"),
         ('{"ids":[0,0]}', "fallback"),
+        ('{"ids":[0,1]}', "fallback"),
         ('{"ids":[0],"decision":"approve"}', "fallback"),
         ('{"ids":[true]}', "fallback"),
     ],
@@ -90,9 +91,7 @@ def test_cannot_invent_evidence(
     monkeypatch.setattr(httpx, "post", mock)
     a = assistant.answer("Policy payable", example())
     assert a.mode == mode and "partial" in a.summary
-    assert a.evidence[0].source == (
-        "TEST · clause 6.1 · p. 1" if mode == "local" else "Bill line"
-    )
+    assert a.evidence[0].source == ("TEST §6.1" if mode == "local" else "Bill line")
     assert mock.call_args.kwargs["timeout"].read == 90
     assert mock.call_args.kwargs["json"]["keep_alive"] == "15m"
     schema = mock.call_args.kwargs["json"]["format"]["properties"]["ids"]
@@ -102,6 +101,7 @@ def test_cannot_invent_evidence(
 
 
 def test_assistant_auth_and_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CLAIMIQ_POLICY_SEARCH", raising=False)
     monkeypatch.setenv("OFFICER_USERS", json.dumps({"officer1": "x" * 20}))
     monkeypatch.setenv("ENABLE_EVAL_API", "false")
     monkeypatch.delenv("CLAIMIQ_OLLAMA_MODEL", raising=False)
@@ -126,7 +126,7 @@ def test_assistant_auth_and_scope(monkeypatch: pytest.MonkeyPatch) -> None:
         assert not db.execute.called
         db.execute.return_value.fetchone.return_value = None
         assert client.post(path, json=body).status_code == 404
-        db.execute.return_value.fetchone.return_value = (example(),)
+        db.execute.return_value.fetchone.side_effect = [(example(), 0), (0,)]
         reply = client.post(path, json=body)
         assert reply.status_code == 200 and reply.headers["cache-control"] == "no-store"
         assert db.execute.call_args.args[1] == (job, True)
@@ -177,3 +177,121 @@ def test_retrieved_context_never_changes_decision(
     assert answer.semantic and "partial" in answer.summary
     assert "WRONG" not in str(answer.evidence)
     assert set(post.call_args.kwargs["json"]) == {"plan", "version", "question"}
+
+
+def test_queue_saturation_isolation_and_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import threading
+    import time
+
+    async def run() -> None:
+        q = assistant.AssistantQueue()
+        q.limit = 1
+        started = asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+        calls: list[assistant.Key] = []
+
+        def generate(
+            key: assistant.Key,
+            a: assistant.Record,
+            base: assistant.Answer,
+            timing: assistant.Timing,
+        ) -> assistant.Answer:
+            calls.append(key)
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(5)
+            return base.model_copy(update={"mode": "local"})
+
+        monkeypatch.setattr(q, "generate", generate)
+        job = uuid4()
+        key: assistant.Key = ("one", job, 1, "payable")
+        base = assistant.answer("payable", example(), offline=True)
+
+        def send(k: assistant.Key) -> asyncio.Task[assistant.Answer]:
+            return asyncio.create_task(q.submit(k, example(), base, time.monotonic()))
+
+        first = send(key)
+        await asyncio.wait_for(started.wait(), 2)
+        same = send(key)
+        other = send(("two", job, 1, "payable"))
+        await asyncio.sleep(0)
+        for distinct in [
+            ("one", uuid4(), 1, "payable"),
+            ("one", job, 2, "payable"),
+            ("one", job, 1, "policy"),
+        ]:
+            busy = await send(distinct)
+            assert busy.diagnostic == "saturated" and busy.evidence == base.evidence
+        assert calls == [key]
+        release.set()
+        assert all(a.mode == "local" for a in await asyncio.gather(first, same, other))
+        assert len(calls) == 2
+        assert (await send(key)).mode == "local"
+        assert len(calls) == 3
+        q.pool.shutdown()
+
+    asyncio.run(run())
+
+
+def test_queue_timeout_and_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import time
+
+    async def run() -> None:
+        q = assistant.AssistantQueue()
+        q.wait = 0.02
+        key: assistant.Key = ("one", uuid4(), 1, "payable")
+        base = assistant.answer("payable", example(), offline=True)
+        async with q.lock:
+            result = await q.submit(key, example(), base, time.monotonic())
+            assert result.diagnostic == "queue_timeout"
+            expired = await q.submit(
+                key, example(), base, time.monotonic() - q.deadline
+            )
+            assert expired.diagnostic == "deadline"
+        await asyncio.gather(*q.pending.values())
+        q.pool.shutdown()
+
+    asyncio.run(run())
+
+
+def test_changed_revision_rejected_after_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi import FastAPI
+
+    app = FastAPI()
+    assistant.mount_assistant(app, lambda: "one")
+    monkeypatch.setattr(assistant, "load", lambda *args: (example(), 4))
+    monkeypatch.setattr(assistant, "current_revision", lambda *args: 5)
+
+    async def local(
+        self: object,
+        key: assistant.Key,
+        assessment: assistant.Record,
+        base: assistant.Answer,
+        start: float,
+    ) -> assistant.Answer:
+        return base
+
+    monkeypatch.setattr(assistant.AssistantQueue, "submit", local)
+    with TestClient(app) as client:
+        path = f"/desk/{uuid4()}/assist"
+        for revision in (3, 4):
+            reply = client.post(
+                path, json={"revision": revision, "question": "payable"}
+            )
+            assert reply.status_code == 409
+
+
+def test_timeout_does_not_log_evidence(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("CLAIMIQ_OLLAMA_MODEL", "fixture")
+    monkeypatch.setattr(
+        httpx, "post", MagicMock(side_effect=httpx.ReadTimeout("private"))
+    )
+    facts = [assistant.Evidence(source="private", text="private")]
+    assert assistant.rank("private", facts) == (facts, "fallback")
+    assert "timeout" in caplog.text and "private" not in caplog.text
