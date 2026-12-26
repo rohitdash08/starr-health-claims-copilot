@@ -538,6 +538,9 @@ def mount(app: FastAPI) -> None:
             row["mine"] = row.get("assigned_to") == actor
             row["senior"] = senior(actor)
             row["roster"] = {u: profiles.get(u, [u])[0] for u in users if u != viewer}
+            row["officer_roles"] = {
+                u: "senior" if senior(u) else "officer" for u in row["roster"]
+            }
             row["operator"] = actor in os.getenv(
                 "CLAIMIQ_REASSESS_OPERATORS", ""
             ).split(",")

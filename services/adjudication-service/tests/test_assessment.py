@@ -459,3 +459,91 @@ def test_decimal_format_is_not_a_second_total() -> None:
     assert "verify_ocr_amount" in result["reasons"]
     extra["value"] = str(total + Decimal("0.01"))
     assert "conflict_total_billed" in assess(data, terms)["reasons"]
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ({"version": "older"}, "Policy version changed"),
+        ({"quote": "different"}, "Historical citation mismatch"),
+        ({"source": "different"}, "Historical citation mismatch"),
+    ],
+)
+def test_legacy_policy_replay_conflict(
+    monkeypatch: pytest.MonkeyPatch, change: dict[str, str], expected: str
+) -> None:
+    from fastapi import HTTPException
+
+    from adjudication_service.assessment import endpoint
+
+    data, terms = fixture()
+    monkeypatch.setenv("INTAKE_KEY", "fixture")
+    data.historical_refs = [
+        dict(
+            plan=terms.plan,
+            source=terms.source,
+            version=terms.version,
+            clause="4.1",
+            quote=terms.quotes["4.1"],
+        )
+        | change
+    ]
+
+    def get(*args: Any, **kwargs: Any) -> httpx.Response:
+        return httpx.Response(
+            200, json=terms.model_dump(), request=httpx.Request("GET", "http://fixture")
+        )
+
+    monkeypatch.setattr(httpx, "get", get)
+    with pytest.raises(HTTPException) as error:
+        endpoint(data, "fixture")
+    assert error.value.status_code == 409 and error.value.detail == expected
+
+
+def test_legacy_replay_selects_one_exact_edition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi import HTTPException
+
+    from adjudication_service.assessment import endpoint
+
+    data, live = fixture()
+    old = live.model_dump()
+    old["quotes"].update({"4.1": "Old room limit", "4.2": "Old proportional rule"})
+    data.historical_refs = [
+        dict(
+            plan=live.plan,
+            version=live.version,
+            source=live.source,
+            page=1,
+            clause=code,
+            quote=old["quotes"][code],
+        )
+        for code in ("4.1", "4.2")
+    ]
+    monkeypatch.setenv("INTAKE_KEY", "fixture")
+
+    def get(url: str, **kwargs: Any) -> httpx.Response:
+        assert kwargs["params"] == {"clause": "none", "include_prior": "true"}
+        return httpx.Response(
+            200,
+            request=httpx.Request("GET", url),
+            json={**live.model_dump(), "prior_terms": old},
+        )
+
+    monkeypatch.setattr(httpx, "get", get)
+    monkeypatch.setattr("adjudication_service.workflow.run_review", lambda *_: {})
+    assert endpoint(data, "fixture")["terms_snapshot"]["quotes"] == old["quotes"]
+    data.historical_refs[1]["quote"] = live.quotes["4.2"]
+    with pytest.raises(HTTPException) as mixed:
+        endpoint(data, "fixture")
+    assert mixed.value.status_code == 409
+    data.historical_refs[1]["quote"] = old["quotes"]["4.2"]
+    data.terms_snapshot = live.model_dump()
+    with pytest.raises(HTTPException) as mismatch:
+        endpoint(data, "fixture")
+    assert mismatch.value.status_code == 409
+    data.terms_snapshot = {"version": live.version}
+    with pytest.raises(HTTPException) as incomplete:
+        endpoint(data, "fixture")
+    assert incomplete.value.detail == "Invalid historical snapshot"

@@ -230,7 +230,10 @@ def _validated(model: str, base: str, quote: str) -> str:
 
 @router.get("/internal/wording/{plan}", include_in_schema=False)
 def wording(
-    plan: str, x_intake_key: str = Header(default=""), clause: str = "6.1"
+    plan: str,
+    x_intake_key: str = Header(default=""),
+    clause: str = "6.1",
+    include_prior: bool = False,
 ) -> dict[str, Any]:
     key = os.getenv("INTAKE_KEY")
     if (
@@ -265,6 +268,13 @@ def wording(
             )
         except (httpx.HTTPError, KeyError, ValueError, TypeError):
             note = ""
+    prior = {}
+    if include_prior and clause == "none":
+        from .legacy_terms import LIMITS as archived_plans
+        from .legacy_terms import original_terms
+
+        if plan in archived_plans:
+            prior["prior_terms"] = original_terms(plan)
     return dict(
         plan=plan,
         version="starr-v1.1",
@@ -282,4 +292,5 @@ def wording(
         explanation=note,
         explanation_error=diagnostics.get("error"),
         model=model if note else None,
+        **prior,
     )

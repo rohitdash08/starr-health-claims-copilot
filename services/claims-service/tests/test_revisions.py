@@ -365,6 +365,32 @@ def test_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
                 WHERE job=%s AND event='correction'""",
                 (a,),
             ).fetchone() == ("Ana",)
+
+            successful = snapshot()
+            assert run(request(jobs={a: 5}, finalized=True)) == 202
+
+            def rejected(
+                client: httpx.Client, name: str, path: str, body: dict[str, Any]
+            ) -> dict[str, Any]:
+                if name == "INTEGRATION":
+                    return {"PolicyNumber": "fixture"}
+                assert path == "/internal/assess"
+                httpx.Response(
+                    409,
+                    json={"detail": "Historical citation mismatch"},
+                    request=httpx.Request("POST", "http://fixture/internal/assess"),
+                ).raise_for_status()
+                raise AssertionError
+
+            monkeypatch.setattr("claims_service.assess.call", rejected)
+            assert refresh_step(client)
+            assert snapshot() == successful
+            assert db.execute(
+                "SELECT state,attempts FROM app.reassessment "
+                "WHERE job=%s AND revision=6",
+                (a,),
+            ).fetchone() == ("failed", 1)
+            monkeypatch.setattr("claims_service.assess.call", call)
         monkeypatch.setenv("ENABLE_EVAL_API", "true")
         monkeypatch.setenv("EVAL_PUBLIC_BASE", "https://claims.example")
         monkeypatch.setenv("EVAL_FILE_ORIGIN", "https://files.example")
@@ -609,3 +635,72 @@ def test_missing_historical_policy_cannot_use_latest(
             prior={"documents": {"pages": []}, "result": {"fraud_flags": []}},
             payload={"request": {"scope": "adjudication"}, "edits": {}},
         )
+
+
+@pytest.mark.parametrize(
+    ("code", "message", "retry"),
+    [
+        (409, "Historical citation mismatch", False),
+        (409, "Policy version changed", False),
+        (409, "Unexpected conflict", True),
+        (422, "Invalid input", False),
+        (503, "Unavailable", True),
+    ],
+)
+def test_replay_failure_classification(code: int, message: str, retry: bool) -> None:
+    from claims_service.assess import replay_failure
+
+    req = httpx.Request("POST", "http://fixture/internal/assess")
+    res = httpx.Response(code, json={"detail": message}, request=req)
+    reason, retryable = replay_failure(
+        httpx.HTTPStatusError("private", request=req, response=res)
+    )
+    assert retryable is retry
+    assert "private" not in reason
+    if retry:
+        assert "Historical" not in reason
+    elif code == 409:
+        assert reason == message
+
+
+def test_legacy_replay_forwards_exact_references(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from claims_service.assess import assess
+
+    ref = dict(
+        plan="SMART",
+        source="original.pdf",
+        version="old",
+        clause="4.1",
+        quote="Original wording",
+    )
+    prior = {
+        "documents": {"pages": []},
+        "result": {"fraud_flags": []},
+        "citations": [ref],
+    }
+
+    def call(
+        client: httpx.Client, name: str, path: str, body: dict[str, Any]
+    ) -> dict[str, Any]:
+        if name == "INTEGRATION":
+            return {"PolicyNumber": "fixture", "Plan": "SMART"}
+        assert name == "ADJUDICATION"
+        assert body["historical_refs"] == [ref] and body["terms_snapshot"] is None
+        raise ValueError("Policy version changed")
+
+    monkeypatch.setattr("claims_service.assess.call", call)
+    with (
+        httpx.Client() as client,
+        pytest.raises(ValueError, match="Policy version changed"),
+    ):
+        assess(
+            client,
+            uuid4(),
+            {"policy_number": "fixture", "network": True},
+            False,
+            prior=prior,
+            payload={"request": {"scope": "adjudication"}, "edits": {}},
+        )
+    assert prior["citations"] == [ref] and "officer_refresh" not in prior["documents"]

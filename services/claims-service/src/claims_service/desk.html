@@ -16,6 +16,10 @@
 <button id="submit" hidden>Submit reviewed decision to sandbox</button><pre id="audit"></pre></section></div>
 <section id="viewer"><h3>Source document</h3><select id="pages" aria-label="Source page"></select><p id="line"></p><div id="paper"><img id="scan" alt="Selected source page"><div id="mark" hidden></div></div><details><summary>Extracted candidates</summary><div id="candidates"></div></details></section></div></div></article></main>
 <dialog id="dialog"><form id="upload"><h2>New claim</h2><input required name="claim_id" placeholder="Unique claim ID"><input required name="policy_number" placeholder="Policy number"><label><input type="checkbox" name="network" checked> Network hospital</label><input required type="file" multiple accept="image/jpeg,image/png,application/pdf" name="files"><button class="primary">Process documents</button><button type="button" id="cancel">Cancel</button></form></dialog>
+<dialog id="confirm-send" aria-labelledby="send-heading">
+<h2 id="send-heading">Submit reviewed decision</h2>
+<p>Send this decision to the SOAP sandbox?</p><p id="send-error" role="alert"></p>
+<button id="send-cancel" autofocus>Cancel</button><button id="send-ok" class="primary">Confirm submission</button></dialog>
 <script>
 const $=id=>document.getElementById(id), money=n=>n==null?'Unknown':Number(n).toLocaleString('en-IN',{style:'currency',currency:'INR'});
 let selected='',rows=[],pending=false,epoch=0;
@@ -76,7 +80,17 @@ async function openClaim(job){
 }
 $('search').oninput=list;$('new').onclick=()=>$('dialog').showModal();$('cancel').onclick=()=>$('dialog').close();
 $('review').onsubmit=async e=>{e.preventDefault();let data=Object.fromEntries(new FormData(e.target));data.payable_amount=Number(data.payable_amount);await api('/desk/'+selected+'/review',data);await openClaim(selected);await refresh()};
-$('submit').onclick=async()=>{if(confirm('Send this reviewed decision to the SOAP sandbox?')){await api('/desk/'+selected+'/submit',{});await openClaim(selected)}};
+const sendDialog=$('confirm-send');
+$('submit').onclick=()=>{sendDialog.dataset.job=selected;$('send-error').textContent='';sendDialog.showModal()};
+$('send-cancel').onclick=()=>sendDialog.close();
+sendDialog.oncancel=e=>{if($('send-ok').disabled)e.preventDefault()};
+$('send-ok').onclick=async()=>{
+ if($('send-ok').disabled)return;
+ $('send-ok').disabled=$('send-cancel').disabled=true;$('send-ok').textContent='Submitting…';
+ try{const job=sendDialog.dataset.job;await api('/desk/'+job+'/submit',{});await openClaim(job);sendDialog.close();$('note').textContent='Submission recorded.'}
+ catch{$('send-error').textContent='Submission unresolved. Check the core status before retrying.'}
+ finally{$('send-ok').disabled=$('send-cancel').disabled=false;$('send-ok').textContent='Confirm submission'}
+};
 $('upload').onsubmit=async e=>{e.preventDefault();let f=new FormData(e.target);$('dialog').close();
  let files=await Promise.all(f.getAll('files').map(file=>new Promise((ok,fail)=>{let reader=new FileReader();reader.onload=()=>ok(reader.result.split(',')[1]);reader.onerror=fail;reader.readAsDataURL(file)})));
  let d=await api('/desk',{claim_id:f.get('claim_id'),policy_number:f.get('policy_number'),network:f.has('network'),files});$('upload').reset();await openClaim(d.job);await refresh()};

@@ -682,7 +682,10 @@ def endpoint(data: Submission, x_intake_key: str = Header(default="")) -> Record
     plan = data.policy.get("Plan")
     terms = None
     if data.terms_snapshot is not None:
-        terms = Terms.model_validate(data.terms_snapshot)
+        try:
+            terms = Terms.model_validate(data.terms_snapshot)
+        except ValidationError:
+            raise HTTPException(409, "Invalid historical snapshot") from None
         # Explanation retrieval independently verifies version, clause and quote.
         # The persisted terms remain the only financial input for this replay.
     elif plan in ("SMART", "SENIOR", "FAMILY"):
@@ -690,26 +693,41 @@ def endpoint(data: Submission, x_intake_key: str = Header(default="")) -> Record
         try:
             response = httpx.get(
                 f"{base}/internal/wording/{plan}",
-                params={"clause": "none"},
+                params={
+                    "clause": "none",
+                    **({"include_prior": "true"} if data.historical_refs else {}),
+                },
                 headers={"X-Intake-Key": key},
                 trust_env=False,
                 timeout=15,
             )
             response.raise_for_status()
-            terms = Terms.model_validate(response.json())
+            catalogue = response.json()
+            terms = Terms.model_validate(catalogue)
             if terms.plan != plan:
                 raise ValueError
+            # Only citation-only replays can select an archived edition. Never
+            # mix quotations across editions or override a supplied snapshot.
+            refs = data.historical_refs
+            if (
+                refs
+                and not historical_match(terms, refs)
+                and catalogue.get("prior_terms")
+            ):
+                archived = Terms.model_validate(catalogue["prior_terms"])
+                if archived.plan == plan and historical_match(archived, refs):
+                    terms = archived
         except (httpx.HTTPError, ValidationError, ValueError):
             raise HTTPException(503, "Policy lookup failed") from None
     from .workflow import run_review
 
     if data.historical_refs or data.terms_snapshot:
-        if (
-            terms is None
-            or terms.plan != plan
-            or not historical_match(terms, data.historical_refs)
-        ):
-            raise HTTPException(409, "Historical policy unavailable")
+        if terms is None or terms.plan != plan:
+            raise HTTPException(409, "Historical plan mismatch")
+        if any(ref.get("version") != terms.version for ref in data.historical_refs):
+            raise HTTPException(409, "Policy version changed")
+        if not historical_match(terms, data.historical_refs):
+            raise HTTPException(409, "Historical citation mismatch")
     result = run_review(data, terms, key)
     if terms:
         result["terms_snapshot"] = terms.model_dump(exclude={"model", "explanation"})
@@ -721,6 +739,8 @@ def historical_match(terms: Terms, refs: list[Record]) -> bool:
         ref.get("plan") == terms.plan
         and ref.get("version") == terms.version
         and ref.get("source") == terms.source
+        and ref.get("page", terms.page) == terms.page
+        and isinstance(ref.get("clause"), str)
         and bool(ref.get("quote"))
         and terms.quotes.get(ref.get("clause", "")) == ref["quote"]
         for ref in refs

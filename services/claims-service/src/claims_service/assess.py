@@ -307,6 +307,44 @@ def step(client: httpx.Client) -> bool:
     return True
 
 
+def replay_failure(exc: Exception) -> tuple[str, bool]:
+    """Return a safe reason and whether repeating this request can help."""
+    if isinstance(exc, ValueError) and str(exc) in {
+        "Source changed",
+        "Evidence changed",
+        "Policy unavailable",
+        "Policy version changed",
+        "Historical policy unavailable",
+        "Replacement invoice not recognized",
+        "Evidence manifest mismatch",
+        "Previous extraction changed. Re-extract all documents.",
+    }:
+        return str(exc), str(exc) == "Policy unavailable"
+    if isinstance(exc, httpx.HTTPStatusError):
+        response = exc.response
+        if response.request.url.path == "/internal/assess":
+            if response.status_code == 409:
+                try:
+                    body = response.json()
+                except ValueError:
+                    body = None
+                reason = body.get("detail") if isinstance(body, dict) else None
+                if isinstance(reason, str) and reason in {
+                    "Invalid historical snapshot",
+                    "Historical plan mismatch",
+                    "Historical citation mismatch",
+                    "Policy version changed",
+                    "Historical policy unavailable",
+                }:
+                    return reason, False
+                return "Assessment request conflict", True
+            if response.status_code == 422:
+                return "Assessment input rejected", False
+    if isinstance(exc, httpx.HTTPError):
+        return "Service request failed. Verify availability and retry.", True
+    return "Evidence validation failed. Inspect sources and retry.", True
+
+
 def refresh_step(client: httpx.Client) -> bool:
     with psycopg.connect() as db:
         row = db.execute("""UPDATE app.reassessment r
@@ -335,29 +373,9 @@ def refresh_step(client: httpx.Client) -> bool:
         )
         state = "ready"
     except (httpx.HTTPError, KeyError, ValueError, TypeError, IndexError) as exc:
-        state = "failed" if attempt >= 3 else "processing"
+        detail["failure"], retryable = replay_failure(exc)
         detail["error"] = type(exc).__name__
-        if str(exc) in {
-            "Source changed",
-            "Evidence changed",
-            "Policy unavailable",
-            "Policy version changed",
-            "Historical policy unavailable",
-            "Replacement invoice not recognized",
-            "Evidence manifest mismatch",
-            "Previous extraction changed. Re-extract all documents.",
-        }:
-            detail["failure"] = str(exc)
-        elif (
-            isinstance(exc, httpx.HTTPStatusError)
-            and exc.response.status_code == 409
-            and exc.response.request.url.path == "/internal/assess"
-        ):
-            detail["failure"] = "Historical policy unavailable"
-        elif isinstance(exc, httpx.HTTPError):
-            detail["failure"] = "Service request failed. Verify availability and retry."
-        else:
-            detail["failure"] = "Evidence validation failed. Inspect sources and retry."
+        state = "processing" if retryable and attempt < 3 else "failed"
     with psycopg.connect() as db:
         changed = db.execute(
             """UPDATE app.reassessment SET state=%s,
