@@ -19,6 +19,22 @@ The public viewer needs no login when enabled. It can explore imported samples a
 It cannot acquire claims, change evidence, read private officer history, open private policy PDFs or submit decisions.
 The live deployment may run an earlier release than this checkout.
 
+## Test logins
+
+Live application: https://13.207.110.100/
+
+Select **Officer sign in** to access the officer workbench.
+
+| Username | Password | Role |
+|---|---|---|
+| officer1 | SeniorClaim-IQ!1 | Senior Claims Officer |
+| officer2 | SeniorClaim-IQ!2 | Senior Claims Officer |
+| officer3 | JuniorClaim-IQ!3 | Claims Officer |
+| officer4 | JuniorClaim-IQ!4 | Claims Officer |
+| officer5 | JuniorClaim-IQ!5 | Claims Officer |
+
+Settlement submission is disabled.
+
 ## Capability status
 
 | Capability | Status | Boundary |
