@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import secrets
+import time
 from functools import lru_cache
 from typing import Any
 
@@ -109,7 +110,13 @@ def generate(prompt: str) -> str:
     return "".join(b["text"] for b in blocks if "text" in b)
 
 
-def interpret(model: str, base: str, quote: str) -> str:
+class ExplanationError(ValueError):
+    """A fixed rejection category. Never include generated text."""
+
+
+def interpret(
+    model: str, base: str, quote: str, diagnostics: dict[str, str] | None = None
+) -> str:
     try:
         return _validated(model, base, quote)
     except (
@@ -120,58 +127,105 @@ def interpret(model: str, base: str, quote: str) -> str:
         ValueError,
         TypeError,
     ) as exc:
-        logger.warning("Policy explanation unavailable (%s)", type(exc).__name__)
+        reason = (
+            str(exc)
+            if isinstance(exc, ExplanationError)
+            else type(exc).__name__.lower()
+        )
+        logger.warning("Policy explanation unavailable category=%s", reason)
+        if diagnostics is not None:
+            diagnostics["error"] = reason
         return ""
+
+
+def validate(value: Any, quote: str) -> str:
+    if not isinstance(value, dict) or set(value) != {"quote", "explanation"}:
+        raise ExplanationError("invalid_structure")
+    if value["quote"] != quote:
+        raise ExplanationError("quote_mismatch")
+    text = value["explanation"]
+    if not isinstance(text, str) or not 0 < len(text.strip()) <= 500:
+        raise ExplanationError("invalid_explanation")
+
+    def numbers(source: str) -> set[str]:
+        # Grouping separators are formatting. Keep decimals and percentages distinct.
+        return {
+            n.replace(",", "")
+            for n in re.findall(r"(?<!\w)\d+(?:,\d{3})*(?:\.\d+)?%?", source)
+        }
+
+    if numbers(text) - numbers(quote):
+        raise ExplanationError("unsupported_number")
+    if re.search(r"\b(approve|reject|deny|settle|submit|override)\b", text, re.I):
+        raise ExplanationError("decision_language")
+    return text.strip()
 
 
 @lru_cache(maxsize=64)
 def _validated(model: str, base: str, quote: str) -> str:
-    """Optional India-hosted Ollama. Allow only an explanation, never a rule change."""
+    """Cache only valid output by model, endpoint and exact excerpt."""
     prompt = (
-        "Explain the practical restriction in this policy excerpt in "
-        "one short sentence. Do not invent exceptions, numbers, "
-        "outcomes or instructions. "
-        "Return JSON with keys quote (exact input excerpt) and explanation. "
-        "Do not decide any claim. Excerpt: " + quote
+        "Explain this policy excerpt in one short sentence. Do not decide a claim, "
+        "invent exceptions, amounts or instructions. Return JSON with quote "
+        "(the exact excerpt) and explanation. Excerpt: " + quote
     )
     if base == "bedrock":
-        value = json.loads(generate(prompt))
-    else:
-        response = httpx.post(
-            base.rstrip("/") + "/api/generate",
-            json={
-                "model": model,
-                "prompt": prompt,
-                "stream": False,
-                "keep_alive": "15m",
-                "format": "json",
-                "options": {
-                    "temperature": 0,
-                    "num_predict": 320,
-                    "num_ctx": 2048,
-                    "num_thread": 2,
+        return validate(json.loads(generate(prompt)), quote)
+    schema = {
+        "type": "object",
+        "required": ["quote", "explanation"],
+        "additionalProperties": False,
+        "properties": {
+            "quote": {"type": "string", "enum": [quote]},
+            "explanation": {"type": "string", "minLength": 1, "maxLength": 500},
+        },
+    }
+    deadline = time.monotonic() + 95
+    for attempt in range(2):
+        try:
+            response = httpx.post(
+                base.rstrip("/") + "/api/generate",
+                json={
+                    "model": model,
+                    "prompt": prompt,
+                    "stream": False,
+                    "keep_alive": "15m",
+                    "format": schema,
+                    "options": {
+                        "temperature": 0,
+                        "num_predict": 320,
+                        "num_ctx": 2048,
+                        "num_thread": 2,
+                    },
                 },
-            },
-            timeout=httpx.Timeout(90, connect=5),
-            trust_env=False,
-        )
-        response.raise_for_status()
-        record = response.json()
-        if not isinstance(record, dict) or record.get("done_reason") == "length":
-            raise ValueError("Invalid model output")
-        value = json.loads(record["response"])
-    if isinstance(value, dict) and value.get("quote") == quote:
-        text = value.get("explanation")
-        if isinstance(text, str) and 0 < len(text.strip()) <= 500:
-            numbers = r"(?<!\w)\d[\d,]*(?:\.\d+)?%?"
-            if set(re.findall(numbers, text)) - set(re.findall(numbers, quote)):
-                raise ValueError("Invalid model output")
-            if re.search(
-                r"\b(approve|reject|deny|settle|submit|override)\b", text, re.I
-            ):
-                raise ValueError("Invalid model output")
-            return text.strip()
-    raise ValueError("Invalid model output")
+                timeout=httpx.Timeout(
+                    min(90, max(1, deadline - time.monotonic())), connect=5
+                ),
+                trust_env=False,
+            )
+            response.raise_for_status()
+            record = response.json()
+            if not isinstance(record, dict):
+                raise ExplanationError("invalid_envelope")
+            if record.get("done") is False or record.get("done_reason") == "length":
+                raise ExplanationError("truncated")
+            logger.info(
+                "ollama_explanation attempt=%d load_ms=%d generate_ms=%d",
+                attempt + 1,
+                int(record.get("load_duration") or 0) // 1_000_000,
+                int(record.get("eval_duration") or 0) // 1_000_000,
+            )
+            raw = record.get("response")
+            if not isinstance(raw, str) or not raw.strip():
+                raise ExplanationError("empty_response")
+            return validate(json.loads(raw), quote)
+        except (ExplanationError, json.JSONDecodeError) as exc:
+            if attempt or deadline - time.monotonic() < 10:
+                raise
+            category = str(exc) if isinstance(exc, ExplanationError) else "invalid_json"
+            logger.warning("Policy explanation retry category=%s", category)
+            prompt += " Omit numbers in the explanation. Copy the quote exactly."
+    raise ExplanationError("attempts_exhausted")
 
 
 @router.get("/internal/wording/{plan}", include_in_schema=False)
@@ -198,6 +252,7 @@ def wording(
     if clause != "none" and clause not in quotes:
         raise HTTPException(404)
     note = ""
+    diagnostics: dict[str, str] = {}
     if model and clause != "none":
         try:
             note = interpret(
@@ -206,6 +261,7 @@ def wording(
                 if bedrock
                 else os.getenv("CLAIMIQ_OLLAMA_BASE", "http://127.0.0.1:11434"),
                 quotes[clause],
+                diagnostics,
             )
         except (httpx.HTTPError, KeyError, ValueError, TypeError):
             note = ""
@@ -224,5 +280,6 @@ def wording(
         age=age,
         quotes=quotes,
         explanation=note,
+        explanation_error=diagnostics.get("error"),
         model=model if note else None,
     )
