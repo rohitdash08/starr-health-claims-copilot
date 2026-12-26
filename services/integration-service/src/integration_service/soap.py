@@ -2,6 +2,8 @@
 
 import os
 import random
+import socket
+import ssl
 import threading
 import time
 import xml.etree.ElementTree as xml
@@ -12,7 +14,10 @@ import httpx
 from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
 
-ENDPOINT = "https://d1zpa9eaxy19y4.cloudfront.net/"
+from .sessions import SessionUnavailable, configured
+
+SANDBOX = "https://d1zpa9eaxy19y4.cloudfront.net"
+ENDPOINT = SANDBOX + "/core"
 ENV = "{http://schemas.xmlsoap.org/soap/envelope/}"
 NS = "{http://starrhealth.example/core/v1}"
 RETRYABLE = {"SESSION_EXPIRED", "SYSTEM_BUSY", "UNAVAILABLE"}
@@ -30,6 +35,35 @@ FIELDS = {
 
 class CoreError(Exception):
     """Only fixed diagnostic codes may cross this boundary."""
+
+    operation = "Login"
+    status = 0
+    transport = "NONE"
+
+
+def soap_endpoint() -> str:
+    """Accept the sandbox base or operation URL only on the approved host."""
+    base = os.getenv("STARR_SOAP_BASE_URL", "").strip().rstrip("/")
+    if base not in {"", SANDBOX, ENDPOINT}:
+        raise CoreError("INVALID_SOAP_ENDPOINT")
+    return ENDPOINT
+
+
+def transport_reason(error: httpx.HTTPError) -> str:
+    cause: BaseException | None = error
+    while cause is not None:
+        if isinstance(cause, ssl.SSLError):
+            return "TLS_ERROR"
+        if isinstance(cause, socket.gaierror):
+            return "DNS_ERROR"
+        cause = cause.__cause__
+    if isinstance(error, httpx.ConnectTimeout):
+        return "CONNECT_TIMEOUT"
+    if isinstance(error, httpx.ReadTimeout):
+        return "READ_TIMEOUT"
+    if isinstance(error, httpx.ConnectError):
+        return "CONNECT_ERROR"
+    return "HTTP_TRANSPORT"
 
 
 def envelope(operation: str, fields: dict[str, str]) -> bytes:
@@ -77,12 +111,14 @@ def parse(operation: str, raw: bytes, status: int) -> dict[str, str]:
 class Core:
     def __init__(self, transport: httpx.BaseTransport | None = None) -> None:
         self.transport = transport
+        self.shared = configured()
         self.lock = threading.Lock()
         self.token = ""
         self.deadline = 0.0
         self.remaining = 0
 
     def post(self, operation: str, fields: dict[str, str]) -> dict[str, str]:
+        status = 0
         try:
             with (
                 httpx.Client(
@@ -93,7 +129,7 @@ class Core:
                 ) as client,
                 client.stream(
                     "POST",
-                    ENDPOINT,
+                    soap_endpoint(),
                     content=envelope(operation, fields),
                     headers={
                         "Content-Type": "text/xml; charset=utf-8",
@@ -101,29 +137,57 @@ class Core:
                     },
                 ) as response,
             ):
+                status = response.status_code
                 content = bytearray()
                 for part in response.iter_bytes():
                     content.extend(part)
                     if len(content) > 256 * 1024:
                         raise CoreError("OVERSIZE_RESPONSE")
                 return parse(operation, bytes(content), response.status_code)
-        except httpx.HTTPError:
-            raise CoreError("UNAVAILABLE") from None
+        except CoreError as exc:
+            exc.operation = operation
+            exc.status = status
+            raise
+        except httpx.HTTPError as cause:
+            error = CoreError("UNAVAILABLE")
+            error.operation = operation
+            error.status = status
+            error.transport = transport_reason(cause)
+            raise error from None
+
+    def login(self) -> tuple[str, int]:
+        user = os.getenv("STARR_SOAP_USERNAME")
+        password = os.getenv("STARR_SOAP_PASSWORD")
+        if not user or not password:
+            raise CoreError("UNCONFIGURED")
+        login = self.post("Login", {"Username": user, "Password": password})
+        token = login.get("SessionToken")
+        ttl = login.get("ExpiresInSeconds", "300")
+        if (
+            not token
+            or not ttl.isascii()
+            or not ttl.isdigit()
+            or len(ttl) > 6
+            or int(ttl) <= 10
+        ):
+            error = CoreError("INVALID_LOGIN")
+            error.status = 200
+            raise error
+        return token, min(270, int(ttl) - 10)
 
     def reserve(self) -> str:
+        if self.shared:
+            try:
+                return self.shared.reserve(self.login)
+            except SessionUnavailable:
+                raise CoreError("SESSION_STORE_UNAVAILABLE") from None
         with self.lock:
             if self.remaining <= 0 or time.monotonic() >= self.deadline:
-                user = os.getenv("STARR_SOAP_USERNAME")
-                password = os.getenv("STARR_SOAP_PASSWORD")
-                if not user or not password:
-                    raise CoreError("UNCONFIGURED")
-                login = self.post("Login", {"Username": user, "Password": password})
-                token = login.get("SessionToken")
-                ttl = login.get("ExpiresInSeconds", "300")
-                if not token or not ttl.isascii() or not ttl.isdigit() or len(ttl) > 6:
+                started = time.monotonic()
+                self.token, ttl = self.login()
+                self.deadline = started + ttl
+                if self.deadline <= time.monotonic():
                     raise CoreError("INVALID_LOGIN")
-                self.token = token
-                self.deadline = time.monotonic() + min(300, int(ttl)) - 10
                 self.remaining = 25
             self.remaining -= 1
             return self.token
@@ -144,10 +208,16 @@ class Core:
                 return self.post(operation, {"SessionToken": token, **fields})
             except CoreError as exc:
                 code = str(exc)
-                if code == "SESSION_EXPIRED":
-                    with self.lock:
-                        if token == self.token:
-                            self.remaining = 0
+                if code == "SESSION_EXPIRED" and token:
+                    if self.shared:
+                        try:
+                            self.shared.invalidate(token)
+                        except SessionUnavailable:
+                            raise CoreError("SESSION_STORE_UNAVAILABLE") from None
+                    else:
+                        with self.lock:
+                            if token == self.token:
+                                self.remaining = 0
                 if code not in RETRYABLE or attempt == 2:
                     raise
                 if (
@@ -165,7 +235,10 @@ class Core:
         if result.get("PolicyNumber") != number or not all(
             result.get(f) for f in FIELDS
         ):
-            raise CoreError("INVALID_POLICY")
+            error = CoreError("INVALID_POLICY")
+            error.operation = "GetPolicy"
+            error.status = 200
+            raise error
         return {key: result[key] for key in FIELDS}
 
     def reconcile(self, fields: dict[str, str], reference: str) -> dict[str, str]:
