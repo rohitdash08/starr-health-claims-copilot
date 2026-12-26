@@ -123,6 +123,7 @@ def main():
             "CLAIMS_PORT": "8002",
             "EVAL_PUBLIC_BASE": BASE,
             "EVAL_FILE_ORIGIN": ORIGIN,
+            "EVAL_FILE_ORIGINS": ORIGIN,
             "INTAKE_KEY": key,
             "CLAIMS_INTERNAL_BASE": BASE,
             "AMQP_URL": amqp,

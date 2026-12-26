@@ -7,6 +7,7 @@ services:
       ENABLE_EVAL_API: "true"
       CLAIMIQ_FIXTURE: "1"
       EVAL_FILE_ORIGIN: http://127.0.0.1:18761
+      EVAL_FILE_ORIGINS: http://127.0.0.1:18761
       EVAL_PUBLIC_BASE: http://127.0.0.1:18080
       STARR_ENABLE_SUBMIT: "false"
   integration:
@@ -20,6 +21,7 @@ services:
     environment:
       CLAIMIQ_FIXTURE: "1"
       EVAL_FILE_ORIGIN: http://127.0.0.1:18761
+      EVAL_FILE_ORIGINS: http://127.0.0.1:18761
   fixture:
     image: python:3.12-slim
     network_mode: service:receiver

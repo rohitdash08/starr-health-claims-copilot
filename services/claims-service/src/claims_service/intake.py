@@ -11,6 +11,8 @@ from fastapi.responses import JSONResponse
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 
+from .file_origins import document_url, trusted_origins
+
 Identifier = Annotated[
     str,
     StringConstraints(
@@ -33,12 +35,9 @@ def install(app: FastAPI) -> None:
     if os.getenv("ENABLE_EVAL_API", "false").lower() != "true":
         return
     base = os.environ["EVAL_PUBLIC_BASE"].rstrip("/")
-    origin = os.environ["EVAL_FILE_ORIGIN"].rstrip("/")
+    origins = trusted_origins()
     key = os.environ["INTAKE_KEY"]
-    if len(key) < 32 or not (
-        origin.startswith("https://")
-        or (origin == "http://127.0.0.1:18761" and os.getenv("CLAIMIQ_FIXTURE") == "1")
-    ):
+    if len(key) < 32:
         raise ValueError("Invalid intake configuration")
 
     def worker(x_intake_key: Annotated[str, Header()] = "") -> None:
@@ -51,12 +50,11 @@ def install(app: FastAPI) -> None:
 
     @app.post("/api/eval/claims", status_code=202)
     def register(claim: Claim) -> dict[str, str]:
-        if any(
-            not url.startswith(origin + "/")
-            or any(ord(ch) < 33 or ch in "\\#" for ch in url)
-            for url in claim.files
-        ):
-            raise HTTPException(422, "Invalid file origin")
+        try:
+            for url in claim.files:
+                document_url(url, origins)
+        except ValueError:
+            raise HTTPException(422, "Invalid file origin") from None
         body = claim.model_dump(mode="json")
         job = uuid4()
         with psycopg.connect() as db:
