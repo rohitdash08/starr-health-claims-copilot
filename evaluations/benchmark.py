@@ -168,6 +168,7 @@ def main():
     parser.add_argument("pack", type=Path)
     parser.add_argument("--count", type=int, choices=[20, 60], required=True)
     parser.add_argument("--network", choices=["true", "false"], required=True)
+    parser.add_argument("--legacy", action="store_true")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
 
@@ -229,7 +230,9 @@ def main():
             }
             row = {"claim": cid, "labeled": cid in gold}
             try:
-                result, t = evaluate(client, "http://127.0.0.1:18080", body)
+                result, t = evaluate(
+                    client, "http://127.0.0.1:18080", body, legacy=args.legacy
+                )
                 row.update(
                     seconds=round(t, 2),
                     decision=result["decision"],

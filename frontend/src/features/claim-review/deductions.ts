@@ -15,6 +15,8 @@ export function deductions(a: NonNullable<Detail["assessment"]>) {
     .filter(([code]) => a.ledger.some((x) => x.clauses?.includes(code)))
     .map(([, label]) => label);
 
+  if (a.policy_rules?.network_rate && !labels.includes("Co-pay"))
+    labels.push("Co-pay");
   const other = amounts(a).other;
   const delta = other == null ? 0 : paise(other) - room;
   // Without shared limits, a small residual can arise when eligible lines

@@ -58,6 +58,7 @@ def test_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
             diagnosis=None,
             total_billed=2.34,
         ),
+        claim_type="inpatient",
         fraud_flags=[],
     )
     with psycopg.connect(autocommit=True) as db:
@@ -276,13 +277,23 @@ def test_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
         with httpx.Client() as client:
             assert refresh_step(client) and refresh_step(client)
             assert not refresh_step(client)
+            assert run(request(jobs={a: 1, b: 1}, network=False)) == 422
             correction = request(
+                network=False,
                 jobs={a: 1},
                 edit=Edit(
                     field="patient_name", value="Anna", line=0, page=1, ordinal=0
                 ),
             )
             assert run(correction) == 202
+            stored = db.execute(
+                "SELECT actor,payload,requested FROM app.reassessment "
+                "WHERE job=%s AND revision=2",
+                (a,),
+            ).fetchone()
+            assert stored and stored[0] == "one" and stored[2]
+            assert stored[1]["request"]["network"] is False
+            assert stored[1]["request"]["reason"] == "source checked"
             assert run(request(jobs={a: 1})) == 409
             assert refresh_step(client)
             assert run(request(jobs={a: 2}, scope="full")) == 202
@@ -468,6 +479,7 @@ def test_evidence_manifest_and_corrections(monkeypatch: pytest.MonkeyPatch) -> N
     result = {
         "decision": "query",
         "payable_amount": 1.23,
+        "claim_type": "inpatient",
         "fraud_flags": ["duplicate_bill"],
         "fields": {
             "patient_name": "Anna",
@@ -561,6 +573,7 @@ def test_replacement_excludes_original_before_financial_rules(
     result = dict(
         decision="query",
         payable_amount=5.01,
+        claim_type="inpatient",
         fraud_flags=["duplicate_bill"],
         fields=dict(
             patient_name=None,

@@ -30,7 +30,7 @@ from .samples import install_samples
 class Upload(BaseModel):
     claim_id: Identifier
     policy_number: Identifier
-    network: StrictBool
+    network: StrictBool | None
     files: list[str] = Field(min_length=1, max_length=64)
 
 
@@ -495,6 +495,7 @@ def mount(app: FastAPI) -> None:
             db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             row = db.execute(
                 """SELECT job,claim_id,status,source,assessment,reviewed_at,
+                request->'network' AS intake_network,
                 assigned_to,assigned_at,ownership,review_state,created_at,
                 processing_started,ready_at,received_at,
                 coalesce((SELECT max(revision) FROM app.reassessment r
@@ -517,6 +518,9 @@ def mount(app: FastAPI) -> None:
                 eligible_in_full(row.get("assessment"))
                 and row["assessment"]["result"]["decision"] == "approve"
             )
+            if row.get("assessment") and "policy_rules" not in row["assessment"]:
+                row["assessment"]["historical_network"] = row.get("intake_network")
+            row.pop("intake_network", None)
             row["name_check"] = bool(
                 actor != viewer
                 and row.get("assessment")
@@ -547,9 +551,11 @@ def mount(app: FastAPI) -> None:
             row["history"] = db.execute(
                 """SELECT revision,previous,actor,requested,started,
                 attempts,finished,state,payload->'receipt' AS receipt,
+                payload->'request'->'network' AS network,
                 payload->'request'->>'scope' AS scope,
                 payload->'request'->>'reason' AS reason,
                 payload->'request'->>'trigger' AS trigger,prior->'result' AS before,
+                prior->'policy_rules' AS prior_policy_rules,
                 prior->'workflow'->>'version' AS rules,
                 prior->'documents'->>'revision' AS extraction,
                 prior->'citations' AS citations,payload->'request'->'edit' AS edit,

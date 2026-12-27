@@ -15,15 +15,21 @@ def require(ok, label):
         raise ValueError(label)
 
 
-def validate(payload):
+def validate(payload, legacy=False):
     require(
         set(payload) == {"status", "result"} and payload["status"] == "ready", "status"
     )
     result = payload["result"]
     require(
-        set(result) == {"decision", "payable_amount", "fields", "fraud_flags"},
+        set(result)
+        == (
+            {"decision", "payable_amount", "fields", "fraud_flags"}
+            | (set() if legacy else {"claim_type"})
+        ),
         "result keys",
     )
+    if not legacy:
+        require(result["claim_type"] in {"inpatient", "daycare"}, "claim_type")
     require(result["decision"] in {"approve", "reject", "partial", "query"}, "decision")
     require(
         isinstance(result["fraud_flags"], list)
@@ -58,7 +64,7 @@ def validate(payload):
     return result
 
 
-def evaluate(client, base, body):
+def evaluate(client, base, body, *, legacy=False):
     start = time.monotonic()
     endpoint = base + "/api/eval/claims"
     first = client.post(endpoint, json=body)
@@ -78,7 +84,7 @@ def evaluate(client, base, body):
         require(reply.status_code == 200, "poll failed")
         data = reply.json()
         if data.get("status") == "ready":
-            return validate(data), time.monotonic() - start
+            return validate(data, legacy), time.monotonic() - start
         require(data.get("status") in {"queued", "processing"}, "terminal failure")
         time.sleep(1)
     raise TimeoutError("No terminal status within 10 minutes")
@@ -112,6 +118,7 @@ def main():
             print(
                 i,
                 result["decision"],
+                result["claim_type"],
                 result["fraud_flags"],
                 round(elapsed, 2),
                 flush=True,

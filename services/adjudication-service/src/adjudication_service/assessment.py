@@ -14,6 +14,8 @@ import httpx
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field, StrictBool, ValidationError
 
+from .policy_year import PROCEDURES, resolve_rules
+
 router = APIRouter()
 Record = dict[str, Any]
 ZERO = D(0)
@@ -23,7 +25,8 @@ PENNY = D("0.01")
 class Submission(BaseModel):
     documents: Record
     policy: Record
-    network: StrictBool
+    network: StrictBool | None
+    network_source: str = "intake"
     historical_refs: list[Record] = Field(default_factory=list)
     terms_snapshot: Record | None = None
 
@@ -317,6 +320,7 @@ def calculate(
     terms: Terms | None,
     issues: set[str],
     flags: set[str],
+    rules: Record | None = None,
 ) -> tuple[D, list[Record]]:
     start = as_date(fields["admission_date"])
     end = as_date(fields["discharge_date"])
@@ -324,9 +328,21 @@ def calculate(
     si = amount(policy.get("SumInsured"))
     if not terms or not si:
         issues.add("policy_unavailable")
+    rules = rules if rules is not None else {}
+    amended = rules.get("version") == "M7"
+    waived = rules.get("room_waived", False)
+    if amended and rules["claim_type"] == "daycare":
+        for procedure in rules["procedures"]:
+            diagnosis += " " + (
+                "kidney stones" if procedure == "lithotripsy" else procedure
+            )
     waiting = eligibility(start, diagnosis, policy, issues)
     ratio = (
-        room_ratio(bill, terms, si, (end - start).days if start and end else 0, issues)
+        D(1)
+        if waived
+        else room_ratio(
+            bill, terms, si, (end - start).days if start and end else 0, issues
+        )
         if terms
         else ZERO
     )
@@ -348,7 +364,16 @@ def calculate(
         charge = amount(item["amount"])
         if charge <= 0:
             issues.add("check_line_amount")
-        code = waiting or classify(clean(item["label"]), issues)
+        label = clean(item["label"])
+        line_issues: set[str] = set()
+        code = waiting or classify(label, line_issues)
+        if waived and any(
+            re.search(PROCEDURES[name], label) for name in rules["procedures"]
+        ):
+            line_issues.discard("unclassified_item")
+        issues.update(line_issues)
+        if waived and code in ("4.1", "4.2"):
+            code = "2.1"
         value = charge
         if code in ("4.1", "4.2"):
             value *= ratio
@@ -374,14 +399,39 @@ def calculate(
         if target > terms.cataract:
             target = D(terms.cataract)
             extra.append("4.3")
+    if amended and total and target > total:
+        issues.add("check_bill_ceiling")
+        target = total
+    if amended and target > si:
+        target = si
+        extra.append("1.3")
+    plan_rate = 0
     if terms and terms.copay:
         dob = as_date(policy.get("DateOfBirth"))
         age = years(dob, start) if dob and start else None
         if terms.age and (age is None or not 0 <= age <= 125):
             issues.add("verify_copay_age")
         elif not terms.age or (age is not None and age >= terms.age):
-            target *= D(100 - terms.copay) / 100
+            plan_rate = terms.copay
             extra.append("6.1")
+    network_rate = 15 if amended and rules["network"] is False else 0
+    combined = plan_rate + network_rate
+    applied = min(30, combined) if amended else combined
+    base = target
+    if applied:
+        target *= D(100 - applied) / 100
+    rules.update(
+        plan_rate=plan_rate,
+        network_rate=network_rate,
+        combined_rate=combined,
+        applied_rate=applied,
+        base=float(base.quantize(PENNY, ROUND_HALF_UP)),
+        deduction=float(
+            base.quantize(PENNY, ROUND_HALF_UP) - target.quantize(PENNY, ROUND_HALF_UP)
+        )
+        if terms
+        else None,
+    )
     if target > si:
         target = si
         extra.append("1.3")
@@ -485,6 +535,14 @@ def assess(data: Submission, terms: Terms | None) -> Record:
         flags,
         terms.age if terms and terms.copay else 0,
     )
+    rules = resolve_rules(
+        as_date(fields["admission_date"]),
+        as_date(fields["discharge_date"]),
+        pages,
+        issues,
+        data.network,
+        data.network_source,
+    )
     if len(bills) != 1 and not copies:
         issues.add("verify_bill_count")
     if not any(p["kind"] == "discharge" for p in pages):
@@ -492,7 +550,9 @@ def assess(data: Submission, terms: Terms | None) -> Record:
     payable = ZERO
     ledger: list[Record] = []
     if bills:
-        payable, ledger = calculate(bills[0], fields, data.policy, terms, issues, flags)
+        payable, ledger = calculate(
+            bills[0], fields, data.policy, terms, issues, flags, rules
+        )
     if docs.get("officer_refresh"):
         # A changed OCR result alone cannot clear material fraud evidence.
         confirmed = set(docs.get("confirmed_fields", []))
@@ -532,7 +592,7 @@ def assess(data: Submission, terms: Terms | None) -> Record:
         codes.add("7.4")
     if "verify_accident_exception" in issues:
         codes.add("3.1")
-    if "verify_day_care" in issues:
+    if "verify_day_care" in issues and rules["version"] != "M7":
         codes.add("1.1")
     citations = []
     if terms:
@@ -549,7 +609,9 @@ def assess(data: Submission, terms: Terms | None) -> Record:
                 ref.update(explanation=terms.explanation, model=terms.model)
             citations.append(ref)
     return dict(
+        policy_rules=rules,
         result=dict(
+            claim_type=rules["claim_type"],
             fields=fields,
             decision=decision,
             payable_amount=float(payable),

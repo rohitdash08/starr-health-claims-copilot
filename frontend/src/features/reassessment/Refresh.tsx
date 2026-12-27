@@ -27,6 +27,7 @@ export type Correction = {
 };
 type Result = NonNullable<Detail["assessment"]>["result"];
 export type Revision = {
+  prior_policy_rules?: NonNullable<Detail["assessment"]>["policy_rules"] | null;
   prior_ledger?: NonNullable<Detail["assessment"]>["ledger"];
   retired_pages?: number[];
   attempts?: number;
@@ -50,6 +51,7 @@ export type Revision = {
   before: Result;
   rules?: string;
   extraction?: string;
+  network?: boolean | null;
   edit?: Correction;
   prior_value?: unknown;
   prior_reasons?: string[];
@@ -196,6 +198,8 @@ export function Refresh({
         <details>
           <summary>Recommendation history ({history.length})</summary>
           {history.map((h, i) => {
+            const nextRules =
+              i === 0 ? a.policy_rules : history[i - 1].prior_policy_rules;
             const next = i === 0 ? a.result : history[i - 1].before;
             const current =
               i === 0 ? a.reasons : (history[i - 1].prior_reasons ?? []);
@@ -214,6 +218,22 @@ export function Refresh({
                   {new Date(h.requested).toLocaleString()}
                 </p>
                 <p>{h.reason}</p>
+                {h.state === "ready" && nextRules && (
+                  <p>
+                    Financial rules{" "}
+                    {h.prior_policy_rules?.version ?? "unrecorded"} →{" "}
+                    {nextRules.version} · Co-payment{" "}
+                    {h.prior_policy_rules
+                      ? h.prior_policy_rules.applied_rate + "%"
+                      : "unrecorded"}{" "}
+                    → {nextRules.applied_rate}%
+                  </p>
+                )}
+                {h.network != null && (
+                  <p>
+                    Hospital verified as {h.network ? "network" : "non-network"}
+                  </p>
+                )}
                 {h.state === "ready" && (
                   <LineChanges
                     before={h.prior_ledger}
@@ -387,6 +407,9 @@ export function Refresh({
                   versions ??
                   (detail ? { [detail.job]: detail.ownership } : {}),
                 reason,
+                network: data.get("network")
+                  ? data.get("network") === "yes"
+                  : undefined,
                 edit,
                 retain_original: data.has("retain_original"),
                 scope: data.has("retain_original") ? "full" : data.get("scope"),
@@ -420,6 +443,16 @@ export function Refresh({
             Previous results and officer decisions remain available. No core
             submission will be sent.
           </p>
+          {detail?.source === "manual" && !versions && (
+            <label>
+              Verified hospital status
+              <select name="network" defaultValue="">
+                <option value="">Keep current status</option>
+                <option value="yes">Network</option>
+                <option value="no">Non-network</option>
+              </select>
+            </label>
+          )}
           <label>
             Scope
             <select name="scope">

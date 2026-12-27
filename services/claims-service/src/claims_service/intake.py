@@ -13,6 +13,15 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 
 from .file_origins import document_url, trusted_origins
 
+
+def ready_result(result: dict[str, Any]) -> dict[str, Any]:
+    # Earlier results lack discharge text. Project same-day evidence on read.
+    fields = result.get("fields", {})
+    start = fields.get("admission_date")
+    kind = "daycare" if start and start == fields.get("discharge_date") else "inpatient"
+    return {"claim_type": kind, **result}
+
+
 Identifier = Annotated[
     str,
     StringConstraints(
@@ -86,7 +95,7 @@ def install(app: FastAPI) -> None:
         if not row:
             raise HTTPException(404)
         if row[0] == "ready":
-            return {"status": "ready", "result": row[1]}
+            return {"status": "ready", "result": ready_result(row[1])}
         return {"status": row[0]}
 
     @app.post(

@@ -91,9 +91,26 @@ export type Detail = Pick<
     };
   }[];
   assessment: null | {
+    historical_network?: boolean | null;
+    policy_rules?: {
+      version: string;
+      effective: string | null;
+      indicators: string[];
+      procedures: string[];
+      room_waived: boolean;
+      network: boolean | null;
+      network_source: string;
+      plan_rate: number;
+      network_rate: number;
+      combined_rate: number;
+      applied_rate: number;
+      base?: number;
+      deduction: number | null;
+    };
     lookup_issue?: "not_found" | "unavailable";
     confirmed?: Correction[];
     result: {
+      claim_type?: "daycare" | "inpatient";
       fields: Record<string, string | number | null>;
       decision: string;
       payable_amount: number;
@@ -295,6 +312,14 @@ export function outstanding(flags: string[], reasons: string[]) {
   return [...new Set([...flags, ...reasons])].map((code) => {
     const field = code.replace(/^(missing|conflicting)_/, "");
     const checks: Record<string, [string, string[]]> = {
+      verify_hospital_network: [
+        "Verify hospital participation and select the status in reassessment. Record the evidence in your reason.",
+        [],
+      ],
+      verify_day_care: [
+        "Confirm the procedure and duration against the discharge summary before applying a day-care waiver.",
+        ["diagnosis", "admission_date", "discharge_date"],
+      ],
       verify_replacement: [
         "A revised bill was supplied. Compare invoice references and charges. Escalate before treating a bill as superseded.",
         ["total_billed"],
@@ -437,6 +462,18 @@ export function principal(a: Assessment) {
     return issue
       ? readable(issue.code) + ". " + issue.action
       : "Officer clarification required. Check the supporting evidence.";
+  if (
+    a.policy_rules?.network_rate &&
+    a.policy_rules.deduction &&
+    decision === "partial"
+  )
+    return (
+      "Non-network hospital. The M7 amendment adds " +
+      a.policy_rules.network_rate +
+      "% to the plan rate. The combined rate applied is " +
+      a.policy_rules.applied_rate +
+      "%."
+    );
   const affected = a.ledger.filter((x) => paise(x.payable) < paise(x.billed));
   const clause = affected
     .flatMap((x) => x.clauses ?? [])

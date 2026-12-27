@@ -13,6 +13,62 @@ import {
 
 type Assessment = NonNullable<Detail["assessment"]>;
 import { Recommendation } from "../../components/ui";
+function PolicyYear({ a }: { a: Assessment }) {
+  const p = a.policy_rules;
+  if (!p)
+    return "historical_network" in a ? (
+      <p>
+        Historical assessment · Claim type and ruleset unrecorded ·{" "}
+        {a.historical_network == null
+          ? "Network unknown"
+          : a.historical_network
+            ? "Network"
+            : "Non-network"}{" "}
+        at intake
+      </p>
+    ) : null;
+  return (
+    <details open>
+      <summary>
+        <strong>
+          {p.version === "M7"
+            ? "Starr Health M7 amendment"
+            : readable(p.version) + " rules"}
+          {p.effective && " effective " + p.effective}
+        </strong>{" "}
+        ·{" "}
+        {p.network == null
+          ? "Network unknown"
+          : p.network
+            ? "Network hospital"
+            : "Non-network hospital"}{" "}
+        ({p.network_source})
+      </summary>
+      {p.indicators.length > 0 && (
+        <p>{[...p.indicators, ...p.procedures].join(" · ")}</p>
+      )}
+      {p.room_waived && (
+        <p>
+          Covered day-care procedure. The 24-hour minimum, room limit and
+          proportional deductions are waived.
+        </p>
+      )}
+      {p.deduction != null && (
+        <p>
+          Plan or age {p.plan_rate}% + non-network {p.network_rate}% ={" "}
+          {p.combined_rate}% combined.
+          {p.combined_rate > p.applied_rate &&
+            " The amendment caps the combined rate at 30%."}{" "}
+          Applied {p.applied_rate}% on {rupees(p.base!)} · Co-payment{" "}
+          {rupees(p.deduction)}
+          {p.network == null &&
+            p.effective &&
+            " (provisional pending hospital verification)"}
+        </p>
+      )}
+    </details>
+  );
+}
 export function ClaimSummary({
   a,
   open,
@@ -46,10 +102,19 @@ export function ClaimSummary({
           </div>
         ))}
       </div>
+      <PolicyYear a={a} />
       <DeductionDetails a={a} />
       <div className="rationale">
         <Recommendation value={a.result.decision} />
-        <div>{principal(a)}</div>
+        <div>
+          {a.result.claim_type && (
+            <strong>
+              {a.result.claim_type === "daycare" ? "Day-care" : "Inpatient"}{" "}
+              ·{" "}
+            </strong>
+          )}
+          {principal(a)}
+        </div>
         <button
           className="link"
           onClick={() => open(checks.length ? "Checks" : "Policy")}

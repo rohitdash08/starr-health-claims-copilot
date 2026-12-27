@@ -12,6 +12,7 @@ from claims_service.main import create_app
 
 def sample() -> dict[str, object]:
     return dict(
+        claim_type="inpatient",
         decision="query",
         payable_amount=100,
         fields=dict(
@@ -28,6 +29,7 @@ def sample() -> dict[str, object]:
 @pytest.mark.parametrize(
     "field,bad",
     [
+        ("claim_type", "unknown"),
         ("decision", "pay"),
         ("payable_amount", -1),
         ("payable_amount", float("nan")),
@@ -55,6 +57,7 @@ def test_no_settlement(monkeypatch: pytest.MonkeyPatch, down: bool) -> None:
         if req.url.path == "/internal/lookup":
             return httpx.Response(503 if down else 200, json={"PolicyNumber": "P"})
         assert req.url.path == "/internal/assess"
+        assert json.loads(req.content)["network"] is False
         assert bool(json.loads(req.content)["policy"]) != down
         return httpx.Response(200, json={"result": sample()})
 
