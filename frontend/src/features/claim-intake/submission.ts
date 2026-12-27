@@ -3,7 +3,7 @@ import { encode } from "../../services/api.ts";
 export type Information = {
   claim: string;
   policy: string;
-  network: "" | "yes" | "no";
+  network: "" | "yes" | "no" | "unknown";
 };
 export function validate(info: Information) {
   for (const [name, value] of [
@@ -60,7 +60,7 @@ export async function submission(
   return {
     claim_id: info.claim.trim(),
     policy_number: info.policy.trim(),
-    network: info.network === "yes",
+    network: info.network === "unknown" ? null : info.network === "yes",
     files: await Promise.all(files.map((x) => read(x.file))),
   };
 }

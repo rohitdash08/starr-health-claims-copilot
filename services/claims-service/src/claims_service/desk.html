@@ -15,7 +15,7 @@
 <input aria-label="Payable amount" name="payable_amount" type="number" min="0" step="0.01" required><textarea name="reason" placeholder="Record your reason" required maxlength="500"></textarea><button class="primary">Record decision or override</button></form>
 <button id="submit" hidden>Submit reviewed decision to sandbox</button><pre id="audit"></pre></section></div>
 <section id="viewer"><h3>Source document</h3><select id="pages" aria-label="Source page"></select><p id="line"></p><div id="paper"><img id="scan" alt="Selected source page"><div id="mark" hidden></div></div><details><summary>Extracted candidates</summary><div id="candidates"></div></details></section></div></div></article></main>
-<dialog id="dialog"><form id="upload"><h2>New claim</h2><input required name="claim_id" placeholder="Unique claim ID"><input required name="policy_number" placeholder="Policy number"><label><input type="checkbox" name="network" checked> Network hospital</label><input required type="file" multiple accept="image/jpeg,image/png,application/pdf" name="files"><button class="primary">Process documents</button><button type="button" id="cancel">Cancel</button></form></dialog>
+<dialog id="dialog"><form id="upload"><h2>New claim</h2><input required name="claim_id" placeholder="Unique claim ID"><input required name="policy_number" placeholder="Policy number"><label>Hospital status <select name="network"><option value="">Unknown</option><option value="yes">Network</option><option value="no">Non-network</option></select></label><input required type="file" multiple accept="image/jpeg,image/png,application/pdf" name="files"><button class="primary">Process documents</button><button type="button" id="cancel">Cancel</button></form></dialog>
 <dialog id="confirm-send" aria-labelledby="send-heading">
 <h2 id="send-heading">Submit reviewed decision</h2>
 <p>Send this decision to the SOAP sandbox?</p><p id="send-error" role="alert"></p>
@@ -93,6 +93,6 @@ $('send-ok').onclick=async()=>{
 };
 $('upload').onsubmit=async e=>{e.preventDefault();let f=new FormData(e.target);$('dialog').close();
  let files=await Promise.all(f.getAll('files').map(file=>new Promise((ok,fail)=>{let reader=new FileReader();reader.onload=()=>ok(reader.result.split(',')[1]);reader.onerror=fail;reader.readAsDataURL(file)})));
- let d=await api('/desk',{claim_id:f.get('claim_id'),policy_number:f.get('policy_number'),network:f.has('network'),files});$('upload').reset();await openClaim(d.job);await refresh()};
+ let d=await api('/desk',{claim_id:f.get('claim_id'),policy_number:f.get('policy_number'),network:f.get('network')?f.get('network')==='yes':null,files});$('upload').reset();await openClaim(d.job);await refresh()};
 refresh();setInterval(refresh,8000)
 </script></html>

@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 import time
 from collections.abc import Callable
 from copy import deepcopy
@@ -27,6 +28,7 @@ class Fields(BaseModel):
 
 class Result(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    claim_type: Literal["inpatient", "daycare"]
     decision: Literal["approve", "partial", "reject", "query"]
     payable_amount: float = Field(ge=0)
     fields: Fields
@@ -66,6 +68,47 @@ def recorder(job: UUID, revision: int, attempt: int) -> Callable[[str], None]:
             )
 
     return mark
+
+
+def network_evidence(
+    request: dict[str, Any],
+    docs: dict[str, Any],
+    prior: dict[str, Any] | None,
+    payload: dict[str, Any] | None,
+) -> tuple[bool | None, str]:
+    corrected = (payload or {}).get("request", {}).get("network")
+    if isinstance(corrected, bool):
+        return corrected, "officer correction"
+    saved = (prior or {}).get("policy_rules", {})
+    if saved.get("network_source") == "officer correction":
+        return saved["network"], "officer correction"
+    if isinstance(request.get("network"), bool):
+        return request["network"], "intake"
+    # Only a verified structured hospital record can resolve an unknown.
+    statuses = {
+        p["hospital"]["network"]
+        for p in docs.get("pages", [])
+        if isinstance(p.get("hospital"), dict)
+        and p["hospital"].get("verified") is True
+        and isinstance(p["hospital"].get("network"), bool)
+    }
+    # Exact, high-confidence declarations only. Never infer from hospital names.
+    for page in docs.get("pages", []):
+        if page.get("kind") not in ("bill", "discharge"):
+            continue
+        for line in page.get("lines", []):
+            match = re.fullmatch(
+                r"\s*(?:hospital network(?: status)?|network hospital)"
+                r"\s*[:=]\s*(yes|no|network|non[- ]network)\s*",
+                str(line.get("text", "")),
+                re.I,
+            )
+            confidence = line.get("confidence")
+            if match and isinstance(confidence, (int, float)) and confidence >= 90:
+                statuses.add(match[1].casefold() in {"yes", "network"})
+    if len(statuses) == 1:
+        return statuses.pop(), "hospital declaration"
+    return None, "unknown"
 
 
 def assess(
@@ -216,12 +259,19 @@ def assess(
             ):
                 raise ValueError("Historical policy unavailable")
             replay = {"historical_refs": refs, "terms_snapshot": saved}
+    network, source = network_evidence(request, docs, prior, payload)
     mark("Financial assessment and fraud verification")
     output = call(
         client,
         "ADJUDICATION",
         "/internal/assess",
-        {"documents": docs, "policy": policy, "network": request["network"], **replay},
+        {
+            "documents": docs,
+            "policy": policy,
+            "network": network,
+            "network_source": source,
+            **replay,
+        },
     )
     if not policy:
         output["lookup_issue"] = lookup_issue

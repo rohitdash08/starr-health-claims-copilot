@@ -107,3 +107,31 @@ def test_contradictory_label_never_rewrites_score():
     assert result["gold_definition_conflicts"] == 1
     assert result["decision_mismatches_at_exact_amount"] == 1
     assert result["submitted"] == 2 and result["not_attempted"] == 1
+
+
+def test_ready_type_contract():
+    import pytest
+    from check_ready import validate
+
+    result = {
+        "decision": "partial",
+        "payable_amount": 35000,
+        "fields": {
+            "patient_name": "Synthetic Patient",
+            "diagnosis": "Pneumonia",
+            "admission_date": "2027-01-01",
+            "discharge_date": "2027-01-03",
+            "total_billed": 50000,
+        },
+        "fraud_flags": [],
+    }
+    payload = {"status": "ready", "result": result}
+    assert validate(payload, legacy=True) == result
+    with pytest.raises(ValueError):
+        validate(payload)
+    for kind in ("inpatient", "daycare"):
+        result["claim_type"] = kind
+        assert validate(payload) == result
+    result["claim_type"] = "other"
+    with pytest.raises(ValueError):
+        validate(payload)

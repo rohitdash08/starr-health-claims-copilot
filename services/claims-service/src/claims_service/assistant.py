@@ -231,6 +231,8 @@ def answer(question: str, assessment: Record, *, offline: bool = False) -> Answe
         f"Billed {rupees(fields.get('total_billed'))}. "
         f"Suggested payable {rupees(result['payable_amount'])}."
     )
+    if result.get("claim_type"):
+        summary += " Day-care." if result["claim_type"] == "daycare" else " Inpatient."
     if eligible_in_full(assessment):
         summary += " All eligible charges covered after clause 5.1 exclusions."
     if reasons:
@@ -240,6 +242,51 @@ def answer(question: str, assessment: Record, *, offline: bool = False) -> Answe
     def score(text: str) -> int:
         return len(keywords.intersection(re.findall(r"\w+", text.casefold())))
 
+    rules = assessment.get("policy_rules")
+    if rules and keywords & {
+        "day",
+        "care",
+        "daycare",
+        "room",
+        "network",
+        "copay",
+        "cap",
+        "deductions",
+        "rules",
+        "payable",
+    }:
+        text = f"{rules['claim_type']}. " + ". ".join(
+            rules["indicators"] + rules["procedures"]
+        )
+        network_label = (
+            "unknown"
+            if rules["network"] is None
+            else "network"
+            if rules["network"]
+            else "non-network"
+        )
+        text += f". Hospital status {network_label} ({rules['network_source']})."
+        if rules["room_waived"]:
+            text += ". Day-care room limit and proportional deductions waived."
+        if rules["deduction"] is not None:
+            text += (
+                f" Plan {rules['plan_rate']}%, "
+                f"non-network {rules['network_rate']}%, "
+                f"combined {rules['combined_rate']}%, "
+                f"applied {rules['applied_rate']}%, "
+                f"deducted {rupees(rules['deduction'])}."
+            )
+        if rules["combined_rate"] > rules["applied_rate"]:
+            text += " Combined co-payment capped."
+        hits.append(
+            (
+                12,
+                Evidence(
+                    source=f"Rules {rules['version']} {rules['effective'] or ''}",
+                    text=text,
+                ),
+            )
+        )
     policy = bool(keywords & {"policy", "clauses", "clause", "rules", "copay"})
     money = bool(keywords & {"payable", "charges", "deductions", "payment", "deducted"})
     review = bool(keywords & {"review", "flags", "fraud", "verify", "query", "risk"})

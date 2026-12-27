@@ -30,6 +30,15 @@ test("unseen claim preserves ordered single and multiple document payloads", asy
     });
   }
 });
+test("unknown hospital status stays distinct from non-network", async () => {
+  const docs = await addFiles([], [pdf]);
+  const body = await submission(
+    { ...info, network: "unknown" },
+    docs,
+    async (f) => f.name,
+  );
+  assert.equal(body.network, null);
+});
 test("invalid policy, network, duplicate, disguised, unsupported and absent files", async () => {
   for (const bad of [{ network: "" }, { policy: " " }, { claim: "" }])
     assert.throws(() => validate({ ...info, ...bad }));
@@ -72,4 +81,31 @@ test("sample requests omit officer cookies, filters and refresh links are stable
   );
   assert.equal(processingLabel("failed"), "Processing failed");
   assert.equal(processingLabel("ready"), "Ready for officer review");
+});
+
+test("M7 review explains unknown network and preserves non-network rates", async () => {
+  const { principal, outstanding } =
+    await import("../src/features/claims/domain.ts");
+  const { deductions } =
+    await import("../src/features/claim-review/deductions.ts");
+  assert.match(
+    outstanding([], ["verify_hospital_network"])[0].action,
+    /reassessment/,
+  );
+  const assessment = {
+    result: {
+      decision: "partial",
+      fraud_flags: [],
+      fields: { total_billed: 50000 },
+      payable_amount: 42500,
+    },
+    reasons: [],
+    citations: [],
+    policy_rules: { network_rate: 15, deduction: 7500, applied_rate: 15 },
+    ledger: [
+      { billed: 50000, pre_cap: 50000, payable: 42500, clauses: ["2.1"] },
+    ],
+  };
+  assert.match(principal(assessment), /Non-network/);
+  assert.deepEqual(deductions(assessment).labels, ["Co-pay"]);
 });

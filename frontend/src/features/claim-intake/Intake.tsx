@@ -165,6 +165,7 @@ export default function Intake({
                 <option value="">Select status</option>
                 <option value="yes">Network hospital</option>
                 <option value="no">Non-network hospital</option>
+                <option value="unknown">Unknown (verify during review)</option>
               </select>
             </label>
           </>

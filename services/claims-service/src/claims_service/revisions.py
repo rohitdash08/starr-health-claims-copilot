@@ -44,10 +44,7 @@ class Edit(Input):
         if not v.isprintable():
             raise ValueError("Invalid text")
         if field.endswith("_date"):
-            if (
-                date.fromisoformat(v).isoformat() != v
-                or date.fromisoformat(v) > date.today()
-            ):
+            if date.fromisoformat(v).isoformat() != v:
                 raise ValueError("Invalid date")
         elif field == "total_billed":
             if not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,2})?", v) or Decimal(v) <= 0:
@@ -78,6 +75,7 @@ class Addition(Input):
 
 
 class Refresh(Input):
+    network: StrictBool | None = None
     retain_original: StrictBool = False
     team: StrictBool = False
     ownership: dict[UUID, int] = Field(default_factory=dict)
@@ -106,6 +104,8 @@ def locate(docs: Record, edit: Record) -> Record:
 
 def enqueue(data: Refresh, actor: str) -> dict[str, int]:
     bulk = data.team or len(data.jobs) > 1
+    if data.network is not None and (bulk or data.addition or data.retain_original):
+        raise HTTPException(422)
     if bulk and (data.finalized or data.edit):
         raise HTTPException(422)
     if (data.scope == "evidence") != bool(data.addition):
@@ -130,6 +130,8 @@ def enqueue(data: Refresh, actor: str) -> dict[str, int]:
             raise HTTPException(413)
     answer = {}
     body = data.model_dump(mode="json", exclude={"addition"})
+    if data.network is None:
+        body.pop("network")
     if data.addition:
         body["addition"] = {
             **data.addition.model_dump(exclude={"files"}),
@@ -141,7 +143,7 @@ def enqueue(data: Refresh, actor: str) -> dict[str, int]:
         "evidence"
         if data.addition
         else "correction"
-        if data.edit
+        if data.edit or data.network is not None
         else "bulk"
         if bulk
         else "individual"
@@ -157,6 +159,8 @@ def enqueue(data: Refresh, actor: str) -> dict[str, int]:
             ).fetchone()
             if not row:
                 raise HTTPException(409)
+            if data.network is not None and row[2] != "manual":
+                raise HTTPException(403)
             if data.addition and row[2] != "manual":
                 raise HTTPException(403)
             if (row[2] == "sample" or data.finalized) and actor not in os.getenv(
@@ -339,6 +343,7 @@ def enqueue(data: Refresh, actor: str) -> dict[str, int]:
                             "revision": expected + 1,
                             "reason": data.reason,
                             "change": body["edit"],
+                            "network": data.network,
                             "prior_value": payload.get("before"),
                         }
                     ),

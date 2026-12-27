@@ -547,3 +547,144 @@ def test_legacy_replay_selects_one_exact_edition(
     with pytest.raises(HTTPException) as incomplete:
         endpoint(data, "fixture")
     assert incomplete.value.detail == "Invalid historical snapshot"
+
+
+def amendment() -> tuple[Submission, Terms]:
+    data, terms = fixture()
+    data.policy["DateOfBirth"] = "1966-01-02"
+    bill, summary = data.documents["pages"]
+    summary["fields"][0]["value"] = "2027-01-01"
+    summary["fields"][1]["value"] = "2027-01-03"
+    bill["items"][0]["amount"] = 5000
+    bill["items"][2]["amount"] = 38000
+    bill["fields"][0]["value"] = "50100"
+    return data, terms
+
+
+@pytest.mark.parametrize(
+    ("plan", "birthday", "network", "paid"),
+    [
+        ("SMART", "1966-01-02", True, 50000),
+        ("SMART", "1966-01-02", False, 42500),
+        ("SMART", "1966-01-01", True, 45000),
+        ("SMART", "1966-01-01", False, 37500),
+        ("FAMILY", "1966-01-01", False, 42500),
+        ("SENIOR", "1950-01-01", True, 40000),
+        ("SENIOR", "1950-01-01", False, 35000),
+    ],
+)
+def test_m7_rates(plan: str, birthday: str, network: bool, paid: int) -> None:
+    data, terms = amendment()
+    data.network = network
+    data.policy.update(DateOfBirth=birthday, Plan=plan)
+    terms.plan = plan
+    if plan != "SMART":
+        terms.age = 0
+        terms.copay = 20 if plan == "SENIOR" else 0
+    out = assess(data, terms)
+    assert out["result"]["payable_amount"] == paid
+    assert out["policy_rules"]["deduction"] == 50000 - paid
+    assert out["policy_rules"]["version"] == "M7"
+    assert out["result"]["claim_type"] == "inpatient"
+    assert out["ledger"][-1]["payable"] == 0
+    if plan == "SENIOR" and not network:
+        assert out["policy_rules"]["combined_rate"] == 35
+        assert out["policy_rules"]["applied_rate"] == 30
+
+
+@pytest.mark.parametrize(
+    "procedure",
+    [
+        "Cataract surgery",
+        "Dialysis",
+        "Chemotherapy",
+        "Lithotripsy for kidney stones",
+        "Tonsillectomy",
+        "Endoscopic procedure",
+    ],
+)
+@pytest.mark.parametrize("marker", ["", "Day care", "DAY - CARE", "day-care"])
+def test_m7_procedures(procedure: str, marker: str) -> None:
+    data, terms = amendment()
+    data.network = False
+    bill, summary = data.documents["pages"]
+    bill["items"][0]["amount"] = 15000
+    bill["fields"][0]["value"] = "60100"
+    summary["fields"][1]["value"] = "2027-01-02" if marker else "2027-01-01"
+    summary["fields"][2]["value"] = procedure
+    summary["lines"] = [{"text": marker}]
+    out = assess(data, terms)
+    assert out["result"]["decision"] == "partial"
+    assert out["policy_rules"]["room_waived"]
+    assert out["result"]["claim_type"] == "daycare"
+    assert [row["pre_cap"] for row in out["ledger"]] == [15000, 7000, 38000, 0]
+    assert out["result"]["payable_amount"] == (
+        34000 if "Cataract" in procedure else 51000
+    )
+    data.policy["FirstPolicyStartDate"] = "2026-12-28"
+    assert assess(data, terms)["result"]["decision"] == "reject"
+
+
+def test_m7_replay() -> None:
+    data, terms = amendment()
+    data.network = False
+    fields = data.documents["pages"][1]["fields"]
+    fields[0]["value"] = "2026-12-31"
+    fields[1]["value"] = "2027-01-02"
+    prior = assess(data, terms)
+    assert prior["result"]["payable_amount"] == 50000
+    data.documents["officer_refresh"] = True
+    assert assess(data, terms) == prior
+    fields[0]["value"] = "2027-01-01"
+    fields[1]["value"] = "2027-01-03"
+    assert assess(data, terms)["result"]["payable_amount"] == 42500
+    assert prior["policy_rules"]["version"] == "legacy"
+    for value in ("", "invalid", "2026-12-31"):
+        if value == "2026-12-31":
+            fields.append(dict(field="admission_date", value="2027-01-01"))
+        fields[0]["value"] = value
+        out = assess(data, terms)
+        assert out["policy_rules"]["version"] == "unresolved"
+        assert out["result"]["decision"] == "query"
+
+
+def test_m7_holds_and_rounding() -> None:
+    data, terms = amendment()
+    data.network = None
+    bill, summary = data.documents["pages"]
+    summary["fields"][1]["value"] = "2027-01-01"
+    out = assess(data, terms)
+    assert {"verify_hospital_network", "verify_day_care"} <= set(out["reasons"])
+    assert not out["policy_rules"]["room_waived"]
+    data.network = False
+    summary["fields"][2]["value"] = "Dialysis"
+    data.documents["issues"] = ["cross_claim_bill_pixels"]
+    bill["items"][0]["amount"] = "5000.10"
+    bill["fields"][0]["value"] = "50100.10"
+    out = assess(data, terms)
+    assert out["result"]["fraud_flags"] == ["duplicate_bill"]
+    assert out["result"]["decision"] == "query"
+    assert out["result"]["payable_amount"] == 42500.09
+    assert sum(Decimal(str(i["payable"])) for i in out["ledger"]) == Decimal("42500.09")
+
+
+def test_duration_and_source_boundaries() -> None:
+    data, terms = amendment()
+    bill, summary = data.documents["pages"]
+    summary["fields"][1]["value"] = "2027-01-02"
+    summary["fields"][2]["value"] = "Dialysis"
+    bill["lines"].append({"text": "day care"})
+    assert assess(data, terms)["result"]["claim_type"] == "inpatient"
+    summary["lines"] = [
+        {"text": "Day-care"},
+        {"text": "Admission time: 23:30"},
+        {"text": "Discharge time: 01:15"},
+    ]
+    rules = assess(data, terms)["policy_rules"]
+    assert rules["room_waived"] and rules["duration_minutes"] == 105
+    summary["lines"][2]["text"] = "Discharge time: 23:30"
+    out = assess(data, terms)
+    assert "verify_duration" in out["reasons"]
+    assert not out["policy_rules"]["room_waived"]
+    summary["lines"] = [{"text": "No day care"}]
+    assert assess(data, terms)["result"]["decision"] == "query"
