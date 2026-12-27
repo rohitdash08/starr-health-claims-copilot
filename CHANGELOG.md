@@ -1,4 +1,4 @@
-# Unreleased
+# 2026-12-27 — M7 Policy Year Amendment
 
 ## M7 — Starr Health policy-year amendment
 
