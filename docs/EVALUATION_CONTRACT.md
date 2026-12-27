@@ -41,6 +41,7 @@ Poll with a bounded timeout and delay. Intermediate states may be missed.
 
 [Result validation](../services/claims-service/src/claims_service/assess.py) requires these keys.
 
+- `claim_type` is required and equals `inpatient` or `daycare`. It describes the stay independently of coverage. When older results omit the field, polling projects same-day stays as `daycare` and otherwise returns `inpatient`. Historical free text is not reprocessed.
 - `decision` is `approve`, `partial`, `reject` or `query`. A query can carry a provisional payable.
 - `payable_amount` is a finite, nonnegative JSON number in INR.
 - `fields` contains `patient_name`, `admission_date`, `discharge_date` and `diagnosis` as strings or null, and `total_billed` as a finite nonnegative number or null.
@@ -48,6 +49,8 @@ Poll with a bounded timeout and delay. Intermediate states may be missed.
 
 HTTP 404 covers disabled routes and unknown or non-evaluation jobs. HTTP 409 indicates a conflicting claim ID.
 HTTP 422 covers schema errors, invalid file origins and malformed UUIDs. Database errors handled by intake return HTTP 503.
+The five result keys above are exhaustive. The admission date selects financial rules. From 1 January 2027, eligible day-care stays waive room adjustments and `network: false` adds 15 percentage points to co-pay up to 30% combined. The request, polling states and flags remain unchanged. Use the legacy validator only against a pre-amendment server.
+
 A ready result does not authorize settlement. Review the [classification rules](../ARCHITECTURE.md#evidence-policy-and-financial-decisions), particularly exclusions-only approval, against the organizer's acceptance criteria.
 
 ## Verification

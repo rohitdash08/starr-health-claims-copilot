@@ -172,9 +172,17 @@ The following limits are the values in the [pilot catalogue](services/policy-ser
 | FAMILY | ₹6,000 / ₹12,000 | ₹35,000 | None |
 | SENIOR | ₹5,000 / ₹10,000 | ₹30,000 | 20% |
 
+### Admission-date rules and provenance
+
+[Adjudication](services/adjudication-service/src/adjudication_service/policy_year.py) resolves legacy or M7 solely from the admission date. Invalid, missing or conflicting admission evidence leaves the version unresolved and the recommendation on hold. Discharge determines stay evidence only. Corrections re-run the resolver on overlaid evidence while historical terms and citations remain pinned. Each new assessment stores `policy_rules` in existing JSON alongside the result, including the version, effective date, evidence references, waiver, network source, rates, base and deduction. The authority for M7 is the Starr Health client amendment effective 1 January 2027. It has no attributed PDF page or clause. The assistant can rank persisted facts and cannot select rates or coverage.
+
+Same-date stays or explicit discharge wording identify day-care independently of coverage. An explicit overnight stay may qualify on adjacent dates. Available times must support a duration under 24 hours. Date-only evidence supplies no clock times. Unclear, contradictory or unsupported cases require review. Only eligible M7 stays skip the minimum stay and both room adjustments.
+
+Evaluation Booleans pass unchanged. For individual manual claims, a verified hospital record or unambiguous high-confidence hospital status declaration can supply missing status. There is no directory lookup by name. Unknown M7 status holds payment for verification. An owner can record a single-claim correction with a reason through reassessment, subject to existing senior and finalized-claim controls. The revision retains actor, request time, status and reason. Successful corrections take precedence on later replay. Public samples and bulk actions cannot set status.
+
 1. Resolve admission, diagnosis, policy coverage and waiting periods. Missing or contradictory inputs can produce a hold.
 2. Classify bill lines. Apply the room eligibility ratio to room and proportionate services under 4.1 and 4.2. Exclude 5.1 items and charges blocked by applicable waiting periods.
-3. Apply the cataract limit where relevant, then co-pay, sum insured and the bill ceiling. Bilateral cases can require verification of the eye count.
+3. Apply the cataract limit where relevant. Legacy ordering remains co-pay, sum insured and bill ceiling. M7 limits the base by sum insured and bill ceiling first, then applies the plan rate plus 15 percentage points for non-network hospitals once, capped at 30%. Bilateral cases can require verification of the eye count.
 4. Use Decimal and half-up rounding to paise. Allocate the rounded target by differences between cumulative rounded amounts. Independently rounded pre-cap lines can produce a small display adjustment.
 5. Unresolved issues or flags produce `query` with a provisional amount. Otherwise zero payable produces `reject`, reduced eligible payment produces `partial`, and full eligible payment produces `approve`. The exclusions-only rule can approve below the gross bill.
 
@@ -246,6 +254,14 @@ Monitor failed attempts, unresolved submissions and unassigned ageing alongside 
 Missing historical events limit comparisons. No target throughput or officer performance is inferred from the sample set.
 
 ## Deployment and recovery
+
+### Policy-year rollout
+
+1. Verify an encrypted recovery point in Mumbai, record image digests, claim and revision counts, outstanding job IDs and queue depth. Pause new submissions and reassessments. Stop consumers taking new leases. Allow active leases to finish or expire safely and confirm no old worker can publish a late result. Preserve queued requests and evidence.
+2. With consumers paused, replace adjudication, claims API, assessment and revision workers, and the workbench as one release. Verify image versions and health. Old queued requests keep their Boolean and resolve by admission when consumed. No DDL, reimport, purge or mass reassessment is required.
+3. Verify both cutoff dates, false network, legacy polling and correction replay on isolated synthetic data with submission disabled. Resume only matching consumers, reconcile pending jobs and historical counts, then reopen intake. Monitor holds, failures and ledger differences.
+4. For rollback pause intake and consumers again, retain new revisions and audit records, and restore the previous compatible image set together. Keep amended and unresolved work paused until a compatible fix is available. Older workers cannot honor M7 corrections or nullable status. Keep the new polling contract available through a compatible reader or suspend evaluation during rollback. Never restore over live history to undo a code release.
+
 
 The owner reports a single-host deployment in AWS Mumbai on Ubuntu 24.04, with two vCPUs, 8 GiB RAM and encrypted storage.
 [Compose orchestration](deploy/stack.sh) runs the pilot locally on the host. [Host Nginx](deploy/https.sh) terminates HTTPS, limits public routes and forwards to the portal.
