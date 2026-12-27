@@ -50,7 +50,7 @@ Settlement submission is disabled.
 | Original policy evidence | Partial | Private archive required. Highlighting depends on verified PDF text positions. |
 | SOAP and settlement | Implemented, gated | Lookup, explicit manual submission and status reconciliation. Submission defaults off. |
 | External evaluation API | Implemented, disabled by default | Public reachability and end-to-end acceptance require separate verification. |
-| M7 | Planned | Outside this release. |
+| M7 | Verified locally, unreleased | Admission-date rules, audited hospital status and day-care review. |
 
 ## Technology
 
@@ -152,11 +152,82 @@ HTTP 202 returns `{"status_url":"https://claims.example/api/eval/claims/status/a
 Poll that absolute URL with GET until `ready` or `failed`. Intermediate states are `queued` and `processing`.
 
 ```json
-{"status":"ready","result":{"decision":"query","payable_amount":0.00,"fields":{"patient_name":"Example Patient","admission_date":null,"discharge_date":null,"diagnosis":null,"total_billed":500.00},"fraud_flags":[]}}
+{"status":"ready","result":{"decision":"query","payable_amount":0.00,"claim_type":"inpatient","fields":{"patient_name":"Example Patient","admission_date":null,"discharge_date":null,"diagnosis":null,"total_billed":500.00},"fraud_flags":[]}}
 ```
 
 Decisions are `approve`, `partial`, `reject`, `query`. Flags are `duplicate_bill`, `impossible_dates`, `total_mismatch`, `name_age_mismatch`.
 Conflicting IDs return 409, invalid submissions 422. See [configuration, errors and external checks](docs/EVALUATION_CONTRACT.md).
+
+## Policy-year comparison
+
+From **1 January 2027** by admission date, eligible day-care cataract surgery, dialysis, chemotherapy, kidney-stone lithotripsy, tonsillectomy and endoscopy waive the 24-hour minimum and both room deductions. Same-date stays or explicit discharge wording identify candidates. Waiting periods, exclusions, cataract limits and fraud review remain. Non-network care adds 15 percentage points to plan or age co-pay, capped at 30% combined. Earlier admissions retain legacy calculations.
+
+Local evaluation on **27 December 2026** compared M7 with pre-M7 commit `c0d990fd4d307abb252d76d955d9d636a9489187`.
+
+### Organizer gold set · 20 end-to-end claims
+
+Both runs used `network=true` with optional LLM reasoning disabled. Aggregate accuracy remained unchanged. These totals do not establish whether every individual prediction stayed the same.
+
+| Metric | Before | After |
+| --- | ---: | ---: |
+| Successfully processed | 20/20 | 20/20 |
+| Technical failures | 0 | 0 |
+| Field extraction micro F1 | 95% | 95% |
+| Decision accuracy | 65% | 65% |
+| Exact payable agreement | 70% | 70% |
+| Mean absolute payable error | INR 0.107 | INR 0.107 |
+| Maximum payable error | INR 0.56 | INR 0.56 |
+| Within INR 1 of expected payable | 20/20 | 20/20 |
+| P50 latency | 8.17 s | 8.31 s |
+| P95 latency | 14.23 s | 15.23 s |
+| P99 latency | 15.62 s | 16.28 s |
+| Mean document processing | 2,667.2 ms | 2,631.65 ms |
+| Mean policy lookup | 4,315.5 ms | 5,262.1 ms |
+| Mean adjudication | 207.4 ms | 169.1 ms |
+
+Field-level F1 in both runs was 90% for patient name, 100% for diagnosis, 90% for total billed, 100% for admission date and 95% for discharge date.
+
+Each run recorded six gold-definition conflicts and five decision mismatches at the exact expected payable. Six of seven decision mismatches were referrals to officer review. One expected partial payment was classified as approve. The gold set supplied no fraud labels, so fraud accuracy could not be measured.
+
+### M7 policy regression · 13 synthetic scenarios
+
+The [independently authored cases](evaluations/m7.py) use the same structured inputs and fixed amendment expectations against both adjudicators. They isolate deterministic policy behavior from OCR and document processing. The 100% results apply only to these scenarios.
+
+| Metric | Before | After |
+| --- | ---: | ---: |
+| Decision accuracy | 53.85% | 100% |
+| Exact payable agreement | 53.85% | 100% |
+| Mean absolute payable error | INR 3,500 | INR 0 |
+| Maximum absolute payable error | INR 12,000 | INR 0 |
+| Claim type accuracy | N/A | 100% |
+| Technical failures | 0 | 0 |
+
+The baseline did not return `claim_type`.
+
+### Reproduce the comparison
+
+Run PowerShell 7 from the M7 root with a separate detached checkout at the baseline commit above. Use the same private pack and isolated test configuration for both runs. The original benchmark requires local Docker and authorized test policy lookup with settlement disabled. Each checkout needs its own ignored `.env.pilot` at the root, including the detached baseline. The runner reads it separately from the two explicit environment paths.
+
+```powershell
+$after = $PWD.Path
+$before = (Resolve-Path -LiteralPath (Read-Host 'Detached baseline root')).Path
+if ((git -C $before rev-parse HEAD) -ne 'c0d990fd4d307abb252d76d955d9d636a9489187') { throw 'Wrong baseline' }
+$pack = (Resolve-Path -LiteralPath (Read-Host 'Private organizer pack')).Path
+$infra = (Resolve-Path -LiteralPath (Read-Host 'Test infrastructure environment file')).Path
+$sandbox = (Resolve-Path -LiteralPath (Read-Host 'Test sandbox environment file')).Path
+$python = Join-Path $after 'services/adjudication-service/.venv/Scripts/python.exe'
+foreach ($phase in 'before','after') {
+    $tree = if ($phase -eq 'before') { $before } else { $after }
+    if (!(Test-Path -LiteralPath (Join-Path $tree '.env.pilot') -PathType Leaf)) { throw "Missing .env.pilot in $tree" }
+    $env:UV_CACHE_DIR = Join-Path $tree '.uv-cache'
+    pwsh -NoProfile -File (Join-Path $tree 'scripts/benchmark.ps1') -Pack $pack -Count 20 -Network true -InfraEnv $infra -SandboxEnv $sandbox
+    if ($LASTEXITCODE) { throw "Organizer benchmark failed ($phase)" }
+    & $python evaluations/m7.py $tree $phase
+    if ($LASTEXITCODE) { throw "Policy regression failed ($phase)" }
+}
+```
+
+Compare `summary.json` and `run-metadata.json` under each checkout’s `.local-results/benchmarks/<run-id>/`. The M7 runner writes `before.json` and `after.json` under the amended checkout’s `.local-results/m7/`. Keep reports, datasets and environment files out of Git.
 
 ## Verification
 

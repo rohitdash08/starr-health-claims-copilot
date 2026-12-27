@@ -4,6 +4,10 @@
 The owner reported a deployed Mumbai pilot with 60 imported synthetic claims and working semantic retrieval.
 This is deployment evidence for that release only. It does not establish the current checkout’s runtime behavior, accuracy or throughput.
 
+## M7 local verification
+
+Local verification completed on 27 December 2026. See the [20-claim evaluation and 13 policy regressions](../README.md#policy-year-comparison). M7 remains unreleased. The policy effective date is 1 January 2027. Follow the [controlled rollout](../ARCHITECTURE.md#policy-year-rollout) and record the actual release date when confirmed.
+
 ## Isolated integration checks
 
 Run the [foundation checks](../README.md#verification) first. Use disposable databases with no production connectivity.
